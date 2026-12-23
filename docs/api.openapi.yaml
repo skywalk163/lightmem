@@ -1502,6 +1502,360 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  # ========== T-1238 Skill 资产治理 / 目录 / 证据 / 审计（需显式 EnableAssetGovernanceRoutes） ==========
+
+  /assets:
+    post:
+      summary: 创建受治理的 Skill 草稿（强制 draft）
+      description: |
+        需要 token 身份 tenant 与资产 tenant 一致；伪造 tenant/owner 返回 403。
+        创建即解析证据链（memory 证据查存储后端，跨租户/不存在标记 missing；无验证器 kind 标记 unverified）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillAsset'
+      responses:
+        '201':
+          description: 治理草稿记录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetGovernanceRecord'
+        '400':
+          description: JSON 非法或未知字段
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: 伪造 tenant/owner 或权限不足
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: 资产校验失败
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+    get:
+      summary: 治理资产目录
+      description: |
+        默认只返回当前 active、可见范围/权限内、未过期且至少一条有效证据的资产。
+        include_history=true 仅 admin/reviewer/governance/auditor 或（非目录历史）具备治理角色者可用；
+        owner 可选择看自身私有资产。项目过滤匹配 scope.project_id 或 triggers.projects。
+      parameters:
+        - { name: tenant_id, in: query, schema: { type: string } }
+        - { name: viewer, in: query, schema: { type: string } }
+        - { name: project_id, in: query, schema: { type: string } }
+        - name: status
+          in: query
+          schema: { type: string, enum: [draft, reviewed, active, deprecated, archived] }
+        - name: include_history
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: 目录条目
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entries:
+                    type: array
+                    items: { $ref: '#/components/schemas/AssetCatalogEntry' }
+                  count: { type: integer }
+                  include_history: { type: boolean }
+        '403':
+          description: 历史目录权限不足或跨租户
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /assets/metrics:
+    get:
+      summary: 新增治理/召回可观测计数（不改变旧 /metrics 语义）
+      parameters:
+        - { name: tenant_id, in: query, schema: { type: string } }
+        - { name: viewer, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 进程级治理计数快照
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tenant_id: { type: string }
+                  metrics_scope: { type: string }
+                  counters:
+                    type: object
+                    additionalProperties: { type: integer }
+                  legacy_untouched: { type: boolean }
+
+  /assets/recall:
+    post:
+      summary: 治理目录召回（仅 active + 权限 + 触发匹配 + 有效证据）
+      description: 先按权限/状态/触发排序，再做证据过滤，最后应用 top_k；不会自动执行步骤。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SkillRecallRequest' }
+      responses:
+        '200':
+          description: 治理召回候选与排除计数
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GovernedRecallResponse' }
+        '403':
+          description: 伪造租户
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /assets/{asset_id}:
+    get:
+      summary: 读取治理记录（当前版本或指定 version）
+      parameters:
+        - { name: asset_id, in: path, required: true, schema: { type: string } }
+        - { name: version, in: query, schema: { type: string } }
+        - { name: tenant_id, in: query, schema: { type: string } }
+        - { name: viewer, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 资产 + 治理 + 证据摘要
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  asset: { $ref: '#/components/schemas/SkillAsset' }
+                  governance: { $ref: '#/components/schemas/AssetGovernanceRecord' }
+                  evidence:
+                    type: array
+                    items: { $ref: '#/components/schemas/AssetEvidenceRecord' }
+                  evidence_summary: { type: string }
+                  trust: { $ref: '#/components/schemas/AssetTrust' }
+        '403':
+          description: 租户/可见性不允许
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: 资产或治理记录不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /assets/{asset_id}/versions:
+    post:
+      summary: 追加受治理草稿版本（不切 current active）
+      parameters:
+        - { name: asset_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SkillAsset' }
+      responses:
+        '201':
+          description: 新版本治理记录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AssetGovernanceRecord' }
+        '403':
+          description: 非 owner/writer 或试图修改 owner/tenant
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: 版本已存在或不是更新版本
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /assets/{asset_id}/evidence:
+    get:
+      summary: 读取指定版本证据链与摘要
+      description: 非 active 版本（历史/草稿/弃用/归档）需治理/审计角色或写权限；普通读者仅可读 active。
+      parameters:
+        - { name: asset_id, in: path, required: true, schema: { type: string } }
+        - { name: version, in: query, schema: { type: string } }
+        - { name: tenant_id, in: query, schema: { type: string } }
+        - { name: viewer, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 证据链
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EvidenceChainView' }
+        '403':
+          description: 无权读取或历史读取权限不足
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /assets/{asset_id}/evidence/refresh:
+    post:
+      summary: 刷新证据状态（valid/missing/stale/deleted/unverified）并写审计
+      parameters:
+        - { name: asset_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tenant_id: { type: string }
+                version: { type: string }
+                reason: { type: string }
+      responses:
+        '200':
+          description: 更新后的治理记录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AssetGovernanceRecord' }
+        '403':
+          description: 权限不足
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /assets/{asset_id}/versions/{version}/transition:
+    post:
+      summary: 生命周期状态转换（draft→reviewed→active→deprecated→archived，禁静默回 active）
+      description: |
+        审核/激活需要 reviewer/admin/governance 角色，且不能由作者自审；reason 必填；
+        审核/激活会刷新证据，至少一条 valid 才能通过。激活新版本会自动将旧 active 版本置 deprecated 并写审计。
+      parameters:
+        - { name: asset_id, in: path, required: true, schema: { type: string } }
+        - { name: version, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to_status, reason]
+              properties:
+                tenant_id: { type: string }
+                to_status: { type: string, enum: [draft, reviewed, active, deprecated, archived] }
+                reason: { type: string }
+      responses:
+        '200':
+          description: 更新后的治理记录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AssetGovernanceRecord' }
+        '403':
+          description: 无审核/转换权限或自审
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: 非法状态转移或证据无效
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: 缺少原因或校验失败
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /assets/{asset_id}/versions/{version}/trust:
+    post:
+      summary: 更新可信度（与权限/可执行性分离）
+      parameters:
+        - { name: asset_id, in: path, required: true, schema: { type: string } }
+        - { name: version, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [level, reason]
+              properties:
+                tenant_id: { type: string }
+                level: { type: string, enum: [untrusted, provisional, trusted] }
+                score: { type: number, minimum: 0, maximum: 1 }
+                verification_count: { type: integer }
+                reason: { type: string }
+      responses:
+        '200':
+          description: 更新后的治理记录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AssetGovernanceRecord' }
+        '403':
+          description: 非 admin/reviewer/governance
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /assets/{asset_id}/audit:
+    get:
+      summary: 查询持久审计（租户过滤 + 角色/owner 权限）
+      parameters:
+        - { name: asset_id, in: path, required: true, schema: { type: string } }
+        - { name: tenant_id, in: query, schema: { type: string } }
+        - { name: viewer, in: query, schema: { type: string } }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 500, default: 100 }
+      responses:
+        '200':
+          description: 审计记录列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entries:
+                    type: array
+                    items: { $ref: '#/components/schemas/AssetAuditEntry' }
+                  count: { type: integer }
+        '403':
+          description: 权限不足或跨租户
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /assets/{asset_id}/cleanup:
+    post:
+      summary: GDPR/资产清理（删版本正文与治理记录，保留脱敏审计墓碑）
+      parameters:
+        - { name: asset_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tenant_id: { type: string }
+                reason: { type: string }
+      responses:
+        '200':
+          description: 清理结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CleanupResult' }
+        '403':
+          description: 非 owner/admin/governance
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: 资产不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
 
 # ---------------------------------------------------------------------------
 # 组件
@@ -2298,27 +2652,6 @@ components:
           type: string
           format: date-time
 
-x-mcp-canvas-tools:
-  default_enabled: false
-  server_switch: "-task-canvas | LIMS_TASK_CANVAS=1"
-  description: |
-    MCP 服务端（lightmem-mcp）通过既有 loopback REST 适配器调用下列 /task-canvas/* 端点。
-    既有 13 个 MCP 工具参数与默认返回不变；tools/list 共 19 个工具（+6 画布工具）。
-    未开启 kernel 任务画布时 /task-canvas/* 返回 404，MCP 调用以 isError:true 工具错误返回。
-  tools:
-    - name: lightmem_canvas_create
-      rest: "POST /task-canvas/tasks"
-    - name: lightmem_canvas_node_add
-      rest: "POST /task-canvas/tasks/{task_id}/nodes"
-    - name: lightmem_canvas_node_update
-      rest: "PATCH /task-canvas/tasks/{task_id}/nodes/{node_id}/status | POST /task-canvas/tasks/{task_id}/nodes/{node_id}/refs"
-    - name: lightmem_canvas_summary
-      rest: "GET /task-canvas/tasks/{task_id}/view?expand=summary"
-    - name: lightmem_canvas_node
-      rest: "GET /task-canvas/tasks/{task_id}/view?expand=detail&node_id={node_id}"
-    - name: lightmem_canvas_ref
-      rest: "GET /task-canvas/tasks/{task_id}/nodes/{node_id}/ref?ref={ref}&max_bytes={n}"
-
     # ----- Skill 资产（T-1237） -----
 
     SkillScope:
@@ -2500,3 +2833,163 @@ x-mcp-canvas-tools:
         excluded_by_trigger: { type: integer }
         excluded_by_expiry: { type: integer }
         ranking_primitive: { type: string }
+
+    # ---- T-1238 资产治理 / 证据 / 审计 ----
+
+    AssetTrust:
+      type: object
+      properties:
+        level: { type: string, enum: [untrusted, provisional, trusted] }
+        score: { type: number, minimum: 0, maximum: 1 }
+        verification_count: { type: integer }
+        last_verified_at: { type: string, format: date-time }
+        verified_by: { type: string }
+
+    AssetEvidenceRecord:
+      type: object
+      properties:
+        evidence_id: { type: string }
+        kind: { type: string, example: memory }
+        ref: { type: string }
+        title: { type: string }
+        summary: { type: string }
+        digest: { type: string }
+        state: { type: string, enum: [valid, missing, stale, deleted, unverified] }
+        state_detail: { type: string }
+        resolved_at: { type: string, format: date-time }
+        added_by: { type: string }
+        added_at: { type: string, format: date-time }
+
+    AssetGovernanceRecord:
+      type: object
+      properties:
+        tenant_id: { type: string }
+        asset_id: { type: string }
+        version: { type: string }
+        scope: { $ref: '#/components/schemas/SkillScope' }
+        lifecycle: { type: string, enum: [draft, reviewed, active, deprecated, archived] }
+        trust: { $ref: '#/components/schemas/AssetTrust' }
+        evidence:
+          type: array
+          items: { $ref: '#/components/schemas/AssetEvidenceRecord' }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        reviewed_by: { type: string }
+        reviewed_at: { type: string, format: date-time }
+        activated_by: { type: string }
+        activated_at: { type: string, format: date-time }
+        deprecated_by: { type: string }
+        deprecated_at: { type: string, format: date-time }
+        archived_by: { type: string }
+        archived_at: { type: string, format: date-time }
+        reason: { type: string }
+
+    AssetCatalogEntry:
+      type: object
+      properties:
+        asset: { $ref: '#/components/schemas/SkillAsset' }
+        governance: { $ref: '#/components/schemas/AssetGovernanceRecord' }
+        current: { type: boolean }
+        evidence:
+          type: array
+          items: { $ref: '#/components/schemas/AssetEvidenceRecord' }
+        evidence_summary: { type: string }
+        trust: { $ref: '#/components/schemas/AssetTrust' }
+
+    EvidenceChainView:
+      type: object
+      properties:
+        tenant_id: { type: string }
+        asset_id: { type: string }
+        version: { type: string }
+        lifecycle: { type: string }
+        evidence:
+          type: array
+          items: { $ref: '#/components/schemas/AssetEvidenceRecord' }
+        summary: { type: string }
+        resolver: { type: string }
+
+    GovernedAssetCandidate:
+      type: object
+      properties:
+        asset_id: { type: string }
+        version: { type: string }
+        name: { type: string }
+        summary: { type: string }
+        status: { type: string }
+        score: { type: number }
+        matched_on:
+          type: array
+          items: { type: string }
+        triggers: { $ref: '#/components/schemas/SkillTrigger' }
+        boundary: { $ref: '#/components/schemas/SkillBoundary' }
+        scope: { $ref: '#/components/schemas/SkillScope' }
+        trust: { $ref: '#/components/schemas/AssetTrust' }
+        evidence:
+          type: array
+          items: { $ref: '#/components/schemas/AssetEvidenceRecord' }
+        evidence_refs:
+          type: array
+          items: { $ref: '#/components/schemas/SkillEvidenceRef' }
+        evidence_summary: { type: string }
+        requires_confirmation: { type: boolean }
+        expires_at: { type: string, format: date-time }
+
+    GovernedRecallResponse:
+      type: object
+      properties:
+        tenant_id: { type: string }
+        query: { type: string }
+        project_id: { type: string }
+        candidates:
+          type: array
+          items: { $ref: '#/components/schemas/GovernedAssetCandidate' }
+        excluded_by_evidence: { type: integer }
+        excluded_by_governance: { type: integer }
+        ranking_primitive: { type: string }
+
+    AssetAuditEntry:
+      type: object
+      properties:
+        audit_id: { type: string }
+        tenant_id: { type: string }
+        asset_id: { type: string }
+        version: { type: string }
+        actor: { type: string }
+        action: { type: string, example: transition }
+        from_status: { type: string }
+        to_status: { type: string }
+        reason: { type: string }
+        detail: { type: string }
+        created_at: { type: string, format: date-time }
+
+    CleanupResult:
+      type: object
+      properties:
+        tenant_id: { type: string }
+        asset_id: { type: string }
+        deleted_versions: { type: integer }
+        deleted_evidence: { type: integer }
+        audit_retained: { type: boolean }
+
+x-mcp-canvas-tools:
+  default_enabled: false
+  server_switch: "-task-canvas | LIMS_TASK_CANVAS=1"
+  description: |
+    MCP 服务端（lightmem-mcp）通过既有 loopback REST 适配器调用下列 /task-canvas/* 端点。
+    既有 13 个 MCP 工具参数与默认返回不变；tools/list 共 19 个工具（+6 画布工具）。
+    未开启 kernel 任务画布时 /task-canvas/* 返回 404，MCP 调用以 isError:true 工具错误返回。
+  tools:
+    - name: lightmem_canvas_create
+      rest: "POST /task-canvas/tasks"
+    - name: lightmem_canvas_node_add
+      rest: "POST /task-canvas/tasks/{task_id}/nodes"
+    - name: lightmem_canvas_node_update
+      rest: "PATCH /task-canvas/tasks/{task_id}/nodes/{node_id}/status | POST /task-canvas/tasks/{task_id}/nodes/{node_id}/refs"
+    - name: lightmem_canvas_summary
+      rest: "GET /task-canvas/tasks/{task_id}/view?expand=summary"
+    - name: lightmem_canvas_node
+      rest: "GET /task-canvas/tasks/{task_id}/view?expand=detail&node_id={node_id}"
+    - name: lightmem_canvas_ref
+      rest: "GET /task-canvas/tasks/{task_id}/nodes/{node_id}/ref?ref={ref}&max_bytes={n}"
