@@ -1,0 +1,542 @@
+{
+  "experiment_version": "1.0.0",
+  "fixture_version": "1.0.0",
+  "tokenizer": "none (chars/bytes only; optional fixture-bpe@v1 proxy, not a real model tokenizer)",
+  "started_at": "2026-12-23T23:14:39+0800",
+  "finished_at": "2026-12-23T23:14:42+0800",
+  "duration_s": 2.926,
+  "environment": {
+    "python": "3.12.13",
+    "system": "FreeBSD-15.1-RELEASE-p1-amd64-64bit-ELF",
+    "go": "go version go1.25.14 freebsd/amd64",
+    "kernel_bin": "/home/skywalk/.hive/wt/T-1240/eval/context_assets/lightmem-kernel",
+    "profile": "/home/skywalk/.hive/wt/T-1240/profiles/lims-solo.profile.yaml",
+    "kernel_commit": "0c760f8782e0a1193c00f583761a268948f48036",
+    "command": "scripts/verify_lightmem_upgrade.py --kernel-bin eval/context_assets/lightmem-kernel --profile profiles/lims-solo.profile.yaml --out eval/context_assets/results --repeats 3",
+    "repeats": 3
+  },
+  "go_no_go": {
+    "verdict": "GO",
+    "hard_invariants": {
+      "solo_no_extra_services": true,
+      "default_compatible_optional_routes_off": true,
+      "sqlite_restart_state_recovery": true,
+      "originals_byte_exact_sha256": true,
+      "permission_and_state_isolation": true,
+      "governance_evidence_and_state_machine": true,
+      "audit_persisted_and_permission_isolated": true,
+      "budget_enforced_and_negative_rejected": true,
+      "no_new_third_party_dependencies": true
+    },
+    "hard_invariants_pass": true,
+    "benefit": {
+      "threshold_bytes_reduction": 0.3,
+      "B_vs_A_bytes_reduction": 0.9519,
+      "C_vs_A_bytes_reduction": 0.5401,
+      "C_vs_A_worst_repeat_bytes_reduction": 0.5401,
+      "key_details_preserved": true,
+      "governed_recall_entries_after_activation": 0,
+      "governed_recall_note": "0 entries means the activated Skill did not match the probe query triggers; recorded as-is, not tuned to inflate the result.",
+      "extra_drilldown_calls": 2,
+      "extra_drilldown_ms": 2.22,
+      "exact_token_target_verified": false,
+      "reason": "No fixed-version tokenizer bundled; byte reduction is degradation evidence, NOT a token claim."
+    },
+    "benefit_pass_with_byte_degradation_evidence": true,
+    "untested": [
+      "exact model tokenizer / token reduction (no fixed tokenizer bundled)",
+      "PostgreSQL and Qdrant cross-backend real instances",
+      "real online LLM end-to-end task success rate",
+      "async consolidation / hybrid retrieval plugins (out of scope; see T-1241)"
+    ]
+  },
+  "arms": {
+    "A_full_raw": {
+      "repeats": 3,
+      "utf8_bytes_mean": 24350,
+      "utf8_bytes_sd": 0.0,
+      "utf8_bytes_min": 24350,
+      "utf8_bytes_max": 24350,
+      "chars_mean": 16434,
+      "proxy_units_mean": 11053,
+      "exact_tokens": null,
+      "all_samples": [
+        {
+          "label": "A: full tool outputs",
+          "chars": 16434,
+          "utf8_bytes": 24350,
+          "proxy_units": 11053,
+          "tokenizer": "none (chars/bytes only; optional fixture-bpe@v1 proxy, not a real model tokenizer)",
+          "exact_tokens": null
+        },
+        {
+          "label": "A: full tool outputs",
+          "chars": 16434,
+          "utf8_bytes": 24350,
+          "proxy_units": 11053,
+          "tokenizer": "none (chars/bytes only; optional fixture-bpe@v1 proxy, not a real model tokenizer)",
+          "exact_tokens": null
+        },
+        {
+          "label": "A: full tool outputs",
+          "chars": 16434,
+          "utf8_bytes": 24350,
+          "proxy_units": 11053,
+          "tokenizer": "none (chars/bytes only; optional fixture-bpe@v1 proxy, not a real model tokenizer)",
+          "exact_tokens": null
+        }
+      ]
+    },
+    "B_offload_summary_refs": {
+      "repeats": 3,
+      "utf8_bytes_mean": 1171,
+      "utf8_bytes_sd": 0.0,
+      "utf8_bytes_min": 1171,
+      "utf8_bytes_max": 1171,
+      "chars_mean": 1065,
+      "proxy_units_mean": 356,
+      "exact_tokens": null,
+      "all_samples": [
+        {
+          "label": "B: summaries + ref indexes",
+          "chars": 1065,
+          "utf8_bytes": 1171,
+          "proxy_units": 356,
+          "tokenizer": "none (chars/bytes only; optional fixture-bpe@v1 proxy, not a real model tokenizer)",
+          "exact_tokens": null
+        },
+        {
+          "label": "B: summaries + ref indexes",
+          "chars": 1065,
+          "utf8_bytes": 1171,
+          "proxy_units": 356,
+          "tokenizer": "none (chars/bytes only; optional fixture-bpe@v1 proxy, not a real model tokenizer)",
+          "exact_tokens": null
+        },
+        {
+          "label": "B: summaries + ref indexes",
+          "chars": 1065,
+          "utf8_bytes": 1171,
+          "proxy_units": 356,
+          "tokenizer": "none (chars/bytes only; optional fixture-bpe@v1 proxy, not a real model tokenizer)",
+          "exact_tokens": null
+        }
+      ]
+    },
+    "C_canvas_drilldown": {
+      "repeats": 3,
+      "utf8_bytes_mean": 11198,
+      "utf8_bytes_sd": 0.0,
+      "utf8_bytes_min": 11198,
+      "utf8_bytes_max": 11198,
+      "chars_mean": 6700,
+      "proxy_units_mean": 5639,
+      "exact_tokens": null,
+      "all_samples": [
+        {
+          "label": "C: summary + 1 on-demand drilldown",
+          "chars": 6700,
+          "utf8_bytes": 11198,
+          "proxy_units": 5639,
+          "tokenizer": "none (chars/bytes only; optional fixture-bpe@v1 proxy, not a real model tokenizer)",
+          "exact_tokens": null
+        },
+        {
+          "label": "C: summary + 1 on-demand drilldown",
+          "chars": 6700,
+          "utf8_bytes": 11198,
+          "proxy_units": 5639,
+          "tokenizer": "none (chars/bytes only; optional fixture-bpe@v1 proxy, not a real model tokenizer)",
+          "exact_tokens": null
+        },
+        {
+          "label": "C: summary + 1 on-demand drilldown",
+          "chars": 6700,
+          "utf8_bytes": 11198,
+          "proxy_units": 5639,
+          "tokenizer": "none (chars/bytes only; optional fixture-bpe@v1 proxy, not a real model tokenizer)",
+          "exact_tokens": null
+        }
+      ]
+    }
+  },
+  "arm_details": {
+    "payloads": {
+      "A_full_raw": {
+        "label": "A: full tool outputs",
+        "chars": 16434,
+        "utf8_bytes": 24350,
+        "proxy_units": 11053,
+        "tokenizer": "none (chars/bytes only; optional fixture-bpe@v1 proxy, not a real model tokenizer)",
+        "exact_tokens": null
+      },
+      "B_offload_summary_refs": {
+        "label": "B: summaries + ref indexes",
+        "chars": 1065,
+        "utf8_bytes": 1171,
+        "proxy_units": 356,
+        "tokenizer": "none (chars/bytes only; optional fixture-bpe@v1 proxy, not a real model tokenizer)",
+        "exact_tokens": null
+      },
+      "C_canvas_drilldown": {
+        "label": "C: summary + 1 on-demand drilldown",
+        "chars": 6700,
+        "utf8_bytes": 11198,
+        "proxy_units": 5639,
+        "tokenizer": "none (chars/bytes only; optional fixture-bpe@v1 proxy, not a real model tokenizer)",
+        "exact_tokens": null
+      },
+      "D_budgeted_recall_response": {
+        "label": "D: budgeted recall trace (separate)",
+        "chars": 1832,
+        "utf8_bytes": 1992,
+        "proxy_units": 601,
+        "tokenizer": "none (chars/bytes only; optional fixture-bpe@v1 proxy, not a real model tokenizer)",
+        "exact_tokens": null
+      }
+    },
+    "drilldowns": [
+      {
+        "kind": "node_detail",
+        "status": 200,
+        "elapsed_ms": 1.084,
+        "response_bytes": 2454
+      },
+      {
+        "kind": "ref_content",
+        "status": 200,
+        "elapsed_ms": 1.136,
+        "response_bytes": 7369
+      }
+    ],
+    "extra_drilldown_calls": 2,
+    "extra_drilldown_ms": 2.22,
+    "original_recovered_byte_exact": true,
+    "all_refs_in_summary": true,
+    "key_details_total": 16,
+    "key_details_visible_A": 16,
+    "key_details_visible_B": 0,
+    "key_details_recoverable_C": 16,
+    "key_details_visible_C_selected": 4,
+    "budget_status": 200,
+    "governed_recall_status": 200,
+    "governed_recall_entries": 0,
+    "budgeted_recall_skill_items": [
+      "eval-skill-upgrade-procedure"
+    ]
+  },
+  "governance": {
+    "ok": true,
+    "mem_id": "001a2a37803d4855db55414738873",
+    "review": {
+      "method": "POST",
+      "path": "/assets/eval-skill-upgrade-procedure/versions/1.1.0/transition",
+      "status": 200,
+      "elapsed_ms": 10.114,
+      "response_bytes": 867,
+      "response": {
+        "tenant_id": "eval-tenant",
+        "asset_id": "eval-skill-upgrade-procedure",
+        "version": "1.1.0",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "owner": "eval-author",
+          "visibility": "tenant",
+          "permission": {
+            "owner": "eval-author",
+            "readers": [
+              "eval-owner",
+              "eval-reviewer"
+            ]
+          }
+        },
+        "lifecycle": "reviewed",
+        "trust": {
+          "level": "provisional"
+        },
+        "evidence": [
+          {
+            "evidence_id": "ev-memory-1",
+            "kind": "memory",
+            "ref": "001a2a37803d4855db55414738873",
+            "title": "upgrade evidence memory",
+            "summary": "real backend memory",
+            "state": "valid",
+            "state_detail": "memory source reachable",
+            "resolved_at": "2026-12-23T15:14:41.27623675Z",
+            "added_by": "eval-author",
+            "added_at": "2026-12-23T15:14:41.260244268Z"
+          }
+        ],
+        "created_by": "eval-author",
+        "created_at": "2026-12-23T15:14:41.260240786Z",
+        "updated_at": "2026-12-23T15:14:41.276711197Z",
+        "reviewed_by": "eval-reviewer",
+        "reviewed_at": "2026-12-23T15:14:41.276326693Z",
+        "reason": "eval: evidence verified"
+      }
+    },
+    "activate": {
+      "method": "POST",
+      "path": "/assets/eval-skill-upgrade-procedure/versions/1.1.0/transition",
+      "status": 200,
+      "elapsed_ms": 20.288,
+      "response_bytes": 954,
+      "response": {
+        "tenant_id": "eval-tenant",
+        "asset_id": "eval-skill-upgrade-procedure",
+        "version": "1.1.0",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "owner": "eval-author",
+          "visibility": "tenant",
+          "permission": {
+            "owner": "eval-author",
+            "readers": [
+              "eval-owner",
+              "eval-reviewer"
+            ]
+          }
+        },
+        "lifecycle": "active",
+        "trust": {
+          "level": "provisional"
+        },
+        "evidence": [
+          {
+            "evidence_id": "ev-memory-1",
+            "kind": "memory",
+            "ref": "001a2a37803d4855db55414738873",
+            "title": "upgrade evidence memory",
+            "summary": "real backend memory",
+            "state": "valid",
+            "state_detail": "memory source reachable",
+            "resolved_at": "2026-12-23T15:14:41.286375885Z",
+            "added_by": "eval-author",
+            "added_at": "2026-12-23T15:14:41.260244268Z"
+          }
+        ],
+        "created_by": "eval-author",
+        "created_at": "2026-12-23T15:14:41.260240786Z",
+        "updated_at": "2026-12-23T15:14:41.286907057Z",
+        "reviewed_by": "eval-reviewer",
+        "reviewed_at": "2026-12-23T15:14:41.276326693Z",
+        "activated_by": "eval-reviewer",
+        "activated_at": "2026-12-23T15:14:41.286487442Z",
+        "reason": "eval: promote reviewed procedure"
+      }
+    },
+    "loadout": {
+      "method": "POST",
+      "path": "/loadouts",
+      "status": 201,
+      "elapsed_ms": 15.029,
+      "response_bytes": 520,
+      "response": {
+        "loadout_id": "eval-upgrade-default",
+        "version": "1.0.0",
+        "description": "fixture loadout for upgrade acceptance experiment",
+        "scope": {
+          "tenant_id": "eval-tenant"
+        },
+        "is_default": true,
+        "categories": [
+          {
+            "name": "facts",
+            "asset_kind": "memory",
+            "memory_kinds": [
+              "fact",
+              "procedure",
+              "goal",
+              "event",
+              "preference"
+            ],
+            "priority": 10
+          },
+          {
+            "name": "skills",
+            "asset_kind": "skill",
+            "priority": 20
+          }
+        ],
+        "default_budget": {
+          "max_items": 3,
+          "max_chars": 512,
+          "max_bytes": 2048,
+          "timeout_ms": 3000
+        },
+        "created_by": "eval-reviewer",
+        "created_at": "2026-12-23T15:14:41.306541725Z"
+      }
+    },
+    "illegal_transition": {
+      "method": "POST",
+      "path": "/assets/eval-skill-bad-transition/versions/1.0.0/transition",
+      "status": 409,
+      "elapsed_ms": 1.162,
+      "response_bytes": 109,
+      "response": {
+        "code": "invalid_transition",
+        "error": "invalid asset lifecycle transition: draft -> active not allowed"
+      }
+    }
+  },
+  "invariants_raw": {
+    "cross_tenant_canvas_denied": true,
+    "cross_tenant_ref_denied": true,
+    "stale_version_conflict": true,
+    "dangling_ref_rejected": true,
+    "negative_budget_rejected": true,
+    "budget_not_exceeded": true,
+    "budget_response": {
+      "tenant_id": "eval-tenant",
+      "role": "user",
+      "loadout_id": "eval-upgrade-default",
+      "loadout_version": "1.0.0",
+      "items": [
+        {
+          "kind": "skill",
+          "id": "eval-skill-upgrade-procedure",
+          "version": "1.1.0",
+          "category": "skills",
+          "title": "lightmem upgrade verification procedure",
+          "text": "做法：升级 lightmem 时先在 Solo + SQLite 启停一次，核对画布摘要与 re",
+          "summary": "做法：升级 lightmem 时先在 Solo + SQLite 启停一次，核对画布摘要与 ref 原文 sha256，再以 reviewer 审核带真实 memory 证据的 Skill 版本。",
+          "score": 1,
+          "rank": 1,
+          "priority": 20,
+          "status": "active",
+          "matched_on": [
+            "keyword:lightmem"
+          ],
+          "evidence_refs": [
+            {
+              "evidence_id": "ev-memory-1",
+              "kind": "memory",
+              "ref": "001a2a37803d4855db55414738873",
+              "title": "upgrade evidence memory",
+              "summary": "real backend memory"
+            }
+          ],
+          "evidence_summary": "real backend memory",
+          "trust": {
+            "level": "provisional"
+          },
+          "truncated": true,
+          "truncation_reason": "max_chars+max_bytes",
+          "included_runes": 48,
+          "included_bytes": 88,
+          "included_tokens": -1
+        }
+      ],
+      "usage": {
+        "max_items": 2,
+        "max_chars": 48,
+        "max_bytes": 144,
+        "max_tokens": 0,
+        "timeout_ms": 3000,
+        "items": 1,
+        "chars": 48,
+        "bytes": 88,
+        "tokens": 0,
+        "remaining_items": 1,
+        "remaining_chars": 0,
+        "remaining_bytes": 56,
+        "remaining_tokens": -1,
+        "tokens_counted": false
+      },
+      "truncated_items": 1,
+      "excluded_counts": {
+        "max_chars": 1
+      },
+      "degraded": false,
+      "query": "lightmem upgrade 画布 验收",
+      "memory_candidate_count": 1,
+      "skill_candidate_count": 1,
+      "skill_excluded_by_evidence": 0,
+      "skill_excluded_by_governance": 0,
+      "ranking_primitive": "memory:rrf_rank_fusion;skill:governed_rank_fusion_adapter"
+    }
+  },
+  "restart_recovery": {
+    "healthz_after_restart": {
+      "backend": "sqlite",
+      "embedder": "hash",
+      "last_consolidate": "",
+      "profile": "solo",
+      "started_at": "2026-12-23T15:14:42Z",
+      "status": "ok"
+    },
+    "view_status": 200,
+    "state_restored": true,
+    "all_originals_verified_sha256": true,
+    "ref_details": [
+      {
+        "node_id": "branch-a-build",
+        "status": 200,
+        "content_match": true,
+        "sha256": "38b8e486c89e235cd32148c83dda905444abb73c695f592d378b252d84ac296e"
+      },
+      {
+        "node_id": "branch-b-migrate",
+        "status": 200,
+        "content_match": true,
+        "sha256": "8f7d63e26525c84eaf180c761730668c77b9c846df740f2fd32c145010723102"
+      },
+      {
+        "node_id": "branch-c-recall",
+        "status": 200,
+        "content_match": true,
+        "sha256": "997155488d230b026a1ae4de30e71e9736b1e3b7f17156bc8736efc613d80057"
+      },
+      {
+        "node_id": "branch-d-verify",
+        "status": 200,
+        "content_match": true,
+        "sha256": "4d49532e61c12795f2a7f0442c99a9fddc86325859a8f0b629e54b80ca9f8eaa"
+      }
+    ],
+    "audit_status_plain_user": 403,
+    "audit_status_governance": 200,
+    "audit_entries_after_restart": 3,
+    "audit_permission_isolated": true,
+    "audit_persisted_across_restart": true
+  },
+  "default_mode": {
+    "healthz": {
+      "backend": "sqlite",
+      "embedder": "hash",
+      "last_consolidate": "",
+      "profile": "solo",
+      "started_at": "2026-12-23T15:14:39Z",
+      "status": "ok"
+    },
+    "optional_routes_off": true,
+    "stop_rc": 0
+  },
+  "feature_mode": {
+    "healthz": {
+      "backend": "sqlite",
+      "embedder": "hash",
+      "last_consolidate": "",
+      "profile": "solo",
+      "started_at": "2026-12-23T15:14:40Z",
+      "status": "ok"
+    },
+    "stop_rc": 0,
+    "enabled_features": [
+      "task-canvas",
+      "loadout-budget"
+    ]
+  },
+  "runtime_audit": {
+    "db_bytes": 225280,
+    "archive_bytes": 48480,
+    "profile_bytes": 1898,
+    "log_bytes": 14990,
+    "processes": "1 (lightmem-kernel only; no PG/Redis/RabbitMQ/MinIO/Qdrant)",
+    "external_services_required": [],
+    "new_third_party_dependencies": []
+  },
+  "request_trace_count": 45
+}

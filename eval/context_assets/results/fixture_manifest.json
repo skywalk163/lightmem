@@ -1,0 +1,105 @@
+{
+  "fixture_version": "1.0.0",
+  "task_id": "eval-upgrade-20261223-longtask",
+  "tenant": "eval-tenant",
+  "owner": "eval-owner",
+  "reviewer": "eval-reviewer",
+  "other_tenant": "eval-other-tenant",
+  "output_count": 4,
+  "outputs": [
+    {
+      "node_id": "branch-a-build",
+      "status": "done",
+      "depends_on": [],
+      "summary": "Branch A (EN): build log pinpoints commit 7f3a91c and timeout 180s in job build-core.",
+      "key_details": [
+        "ROOT_CAUSE=missing symbol lightmem_canvas_ref in libkernel.so",
+        "FIX_COMMIT=7f3a91c",
+        "TIMEOUT=180s",
+        "ARTIFACT=build-core-7f3a91c.tar.zst"
+      ],
+      "body_chars": 5095,
+      "body_bytes": 5095,
+      "body_sha256": "38b8e486c89e235cd32148c83dda905444abb73c695f592d378b252d84ac296e",
+      "language": "en"
+    },
+    {
+      "node_id": "branch-b-migrate",
+      "status": "done",
+      "depends_on": [
+        "branch-a-build"
+      ],
+      "summary": "分支 B（中文）：SQLite 迁移日志指出 task_canvas_nodes 索引 idx_task_canvas_nodes_task 与旧事务冲突。",
+      "key_details": [
+        "关键结论=先在事务外执行 PRAGMA busy_timeout=5000",
+        "冲突索引=idx_task_canvas_nodes_task",
+        "回退点=snapshot-2026-12-23-0400",
+        "复核人=eval-reviewer"
+      ],
+      "body_chars": 2886,
+      "body_bytes": 7128,
+      "body_sha256": "8f7d63e26525c84eaf180c761730668c77b9c846df740f2fd32c145010723102",
+      "language": "zh"
+    },
+    {
+      "node_id": "branch-c-recall",
+      "status": "done",
+      "depends_on": [
+        "branch-a-build",
+        "branch-b-migrate"
+      ],
+      "summary": "Branch C (EN): recall benchmark flags max_chars=48 budget and 3 dropped low-priority items.",
+      "key_details": [
+        "DROPPED=mem-1,mem-3,mem-4",
+        "KEPT=skill-release@1.1.0,mem-2@2",
+        "BUDGET=max_chars:48,max_bytes:144",
+        "NEXT_ACTION=re-run with loadout coder-budget"
+      ],
+      "body_chars": 5893,
+      "body_bytes": 5893,
+      "body_sha256": "997155488d230b026a1ae4de30e71e9736b1e3b7f17156bc8736efc613d80057",
+      "language": "en"
+    },
+    {
+      "node_id": "branch-d-verify",
+      "status": "done",
+      "depends_on": [
+        "branch-c-recall"
+      ],
+      "summary": "分支 D（中文）：端到端验收确认重启后 SQLite 原文 sha256 一致，跨租户访问被 403 拒绝。",
+      "key_details": [
+        "关键结论=重启后摘要逐字节一致且 ref 原文 sha256 可核验",
+        "隔离证据=跨租户读取返回 403",
+        "峰值磁盘=<=2MiB",
+        "签名=eval-upgrade-signoff-20261223"
+      ],
+      "body_chars": 2450,
+      "body_bytes": 6124,
+      "body_sha256": "4d49532e61c12795f2a7f0442c99a9fddc86325859a8f0b629e54b80ca9f8eaa",
+      "language": "zh"
+    }
+  ],
+  "skill": {
+    "asset_id": "eval-skill-upgrade-procedure",
+    "version": "1.1.0",
+    "summary": "做法：升级 lightmem 时先在 Solo + SQLite 启停一次，核对画布摘要与 ref 原文 sha256，再以 reviewer 审核带真实 memory 证据的 Skill 版本。",
+    "steps": [
+      {
+        "order": 1,
+        "title": "start Solo kernel",
+        "instruction": "start solo kernel with -task-canvas -loadout-budget"
+      },
+      {
+        "order": 2,
+        "title": "offload tool body",
+        "instruction": "write tool body to refstore and attach ref to canvas node"
+      },
+      {
+        "order": 3,
+        "title": "review governed procedure",
+        "instruction": "review governed skill draft with valid memory evidence"
+      }
+    ],
+    "evidence_doc": "EVIDENCE-DOC: 做法留痕 evidence for eval-skill-upgrade-procedure v1.1.0; verified by restart recovery + reviewer transition."
+  }
+}

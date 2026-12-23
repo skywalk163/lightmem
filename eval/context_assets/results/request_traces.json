@@ -1,0 +1,2147 @@
+[
+  {
+    "phase": "default_probe",
+    "method": "GET",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/view?expand=summary",
+    "status": 404,
+    "elapsed_ms": 0.808,
+    "response_bytes": 19,
+    "response": {
+      "_raw": "404 page not found\n"
+    }
+  },
+  {
+    "phase": "default_probe",
+    "method": "POST",
+    "path": "/tools/memory/recall/budget",
+    "status": 404,
+    "elapsed_ms": 0.713,
+    "response_bytes": 19,
+    "response": {
+      "_raw": "404 page not found\n"
+    }
+  },
+  {
+    "phase": "default_probe",
+    "method": "GET",
+    "path": "/assets",
+    "status": 404,
+    "elapsed_ms": 0.576,
+    "response_bytes": 19,
+    "response": {
+      "_raw": "404 page not found\n"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/profile",
+    "status": 200,
+    "elapsed_ms": 1.658,
+    "response_bytes": 1452,
+    "response": {
+      "Profile": "solo",
+      "StorageBackend": "sqlite",
+      "Storage": {
+        "SQLite": {
+          "Path": "/tmp/lightmem-upgrade-eval-ld8amy0m/features/lims.sqlite",
+          "VectorExtension": "sqlite-vec",
+          "WALMode": true,
+          "FKEnabled": true,
+          "Synchronous": "full",
+          "BusyTimeoutMS": 5000,
+          "WALAutocheckpoint": 1000,
+          "CheckpointOnClose": true
+        },
+        "PG": null,
+        "Qdrant": null,
+        "TiDB": null,
+        "ZFS": null,
+        "Archive": {
+          "Path": "/tmp/lightmem-upgrade-eval-ld8amy0m/features/archive",
+          "Backend": "local",
+          "Endpoint": "",
+          "Bucket": ""
+        },
+        "Embedding": {
+          "Model": "BGE-small-zh",
+          "Dimensions": 512,
+          "Device": "cpu"
+        }
+      },
+      "Cache": "none",
+      "Redis": null,
+      "MQ": "none",
+      "RabbitMQ": null,
+      "Kafka": null,
+      "Network": {
+        "Bind": "127.0.0.1",
+        "APIPort": 7443,
+        "VNetSubnet": "",
+        "Components": null,
+        "Subnets": null,
+        "Roles": null,
+        "PF": {
+          "Enabled": false,
+          "ExposedPorts": null,
+          "ManagementSSH": false,
+          "IPSecPeers": null
+        }
+      },
+      "Security": {
+        "Jail": false,
+        "ZFSEncryption": false,
+        "MAC": false,
+        "MACPolicy": "",
+        "ACL": false,
+        "IPSec": false,
+        "PkgAudit": false,
+        "ProcessAccounting": false,
+        "MinimalPrivilege": false,
+        "TLS": "",
+        "KeyManagement": "",
+        "KMSEndpoint": ""
+      },
+      "Features": {
+        "PoisonGuard": true,
+        "Audit": true,
+        "DeleteRights": true,
+        "CoreMemory": true,
+        "Consolidation": false,
+        "MultiSignalRetrieval": false,
+        "FeedbackLoop": true,
+        "GoalMemory": true,
+        "ExternalConnectors": false,
+        "SharedVisibility": false,
+        "MultiTenant": false,
+        "WritePolicyPlugins": false,
+        "HumanCorrection": false,
+        "Federated": false,
+        "CrossNodeRankMerge": false
+      },
+      "Scaling": {
+        "Mode": "standalone",
+        "Nodes": 1,
+        "NodesDetail": null,
+        "Horizontal": false,
+        "Rebalance": false,
+        "UpgradePath": ""
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/task-canvas/tasks",
+    "status": 201,
+    "elapsed_ms": 24.108,
+    "response_bytes": 311,
+    "response": {
+      "task": {
+        "task_id": "eval-upgrade-20261223-longtask",
+        "tenant_id": "eval-tenant",
+        "owner_id": "eval-owner",
+        "visibility": "tenant",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 1,
+        "created_at": "2026-12-23T15:14:40.936442552Z",
+        "updated_at": "2026-12-23T15:14:40.936442552Z"
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes",
+    "status": 201,
+    "elapsed_ms": 9.4,
+    "response_bytes": 463,
+    "response": {
+      "node": {
+        "node_id": "branch-a-build",
+        "status": "running",
+        "summary": "Branch A (EN): build log pinpoints commit 7f3a91c and timeout 180s in job build-core.",
+        "detail": "working on branch-a-build",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 1,
+        "task_id": "eval-upgrade-20261223-longtask",
+        "created_at": "2026-12-23T15:14:40.960562104Z",
+        "updated_at": "2026-12-23T15:14:40.960562104Z"
+      },
+      "task_id": "eval-upgrade-20261223-longtask"
+    }
+  },
+  {
+    "method": "PATCH",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-a-build/status",
+    "status": 200,
+    "elapsed_ms": 9.953,
+    "response_bytes": 460,
+    "response": {
+      "node": {
+        "node_id": "branch-a-build",
+        "status": "done",
+        "summary": "Branch A (EN): build log pinpoints commit 7f3a91c and timeout 180s in job build-core.",
+        "detail": "working on branch-a-build",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 2,
+        "task_id": "eval-upgrade-20261223-longtask",
+        "created_at": "2026-12-23T15:14:40.960562104Z",
+        "updated_at": "2026-12-23T15:14:40.970082216Z"
+      },
+      "task_id": "eval-upgrade-20261223-longtask"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-a-build/refs",
+    "status": 200,
+    "elapsed_ms": 140.589,
+    "response_bytes": 517,
+    "response": {
+      "node": {
+        "node_id": "branch-a-build",
+        "status": "done",
+        "summary": "Branch A (EN): build log pinpoints commit 7f3a91c and timeout 180s in job build-core.",
+        "detail": "working on branch-a-build",
+        "refs": [
+          "lims://local/38b8e486c89e235cd32148c83dda9054"
+        ],
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 3,
+        "task_id": "eval-upgrade-20261223-longtask",
+        "created_at": "2026-12-23T15:14:40.960562104Z",
+        "updated_at": "2026-12-23T15:14:41.110902359Z"
+      },
+      "task_id": "eval-upgrade-20261223-longtask"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes",
+    "status": 201,
+    "elapsed_ms": 9.866,
+    "response_bytes": 563,
+    "response": {
+      "node": {
+        "node_id": "branch-b-migrate",
+        "parent_id": "branch-a-build",
+        "depends_on": [
+          "branch-a-build"
+        ],
+        "status": "running",
+        "summary": "分支 B（中文）：SQLite 迁移日志指出 task_canvas_nodes 索引 idx_task_canvas_nodes_task 与旧事务冲突。",
+        "detail": "working on branch-b-migrate",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 1,
+        "task_id": "eval-upgrade-20261223-longtask",
+        "created_at": "2026-12-23T15:14:41.12114327Z",
+        "updated_at": "2026-12-23T15:14:41.12114327Z"
+      },
+      "task_id": "eval-upgrade-20261223-longtask"
+    }
+  },
+  {
+    "method": "PATCH",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-b-migrate/status",
+    "status": 200,
+    "elapsed_ms": 33.268,
+    "response_bytes": 561,
+    "response": {
+      "node": {
+        "node_id": "branch-b-migrate",
+        "parent_id": "branch-a-build",
+        "depends_on": [
+          "branch-a-build"
+        ],
+        "status": "done",
+        "summary": "分支 B（中文）：SQLite 迁移日志指出 task_canvas_nodes 索引 idx_task_canvas_nodes_task 与旧事务冲突。",
+        "detail": "working on branch-b-migrate",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 2,
+        "task_id": "eval-upgrade-20261223-longtask",
+        "created_at": "2026-12-23T15:14:41.12114327Z",
+        "updated_at": "2026-12-23T15:14:41.131148199Z"
+      },
+      "task_id": "eval-upgrade-20261223-longtask"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-b-migrate/refs",
+    "status": 200,
+    "elapsed_ms": 10.088,
+    "response_bytes": 618,
+    "response": {
+      "node": {
+        "node_id": "branch-b-migrate",
+        "parent_id": "branch-a-build",
+        "depends_on": [
+          "branch-a-build"
+        ],
+        "status": "done",
+        "summary": "分支 B（中文）：SQLite 迁移日志指出 task_canvas_nodes 索引 idx_task_canvas_nodes_task 与旧事务冲突。",
+        "detail": "working on branch-b-migrate",
+        "refs": [
+          "lims://local/8f7d63e26525c84eaf180c761730668c"
+        ],
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 3,
+        "task_id": "eval-upgrade-20261223-longtask",
+        "created_at": "2026-12-23T15:14:41.12114327Z",
+        "updated_at": "2026-12-23T15:14:41.164525109Z"
+      },
+      "task_id": "eval-upgrade-20261223-longtask"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes",
+    "status": 201,
+    "elapsed_ms": 10.033,
+    "response_bytes": 549,
+    "response": {
+      "node": {
+        "node_id": "branch-c-recall",
+        "parent_id": "branch-a-build",
+        "depends_on": [
+          "branch-a-build",
+          "branch-b-migrate"
+        ],
+        "status": "running",
+        "summary": "Branch C (EN): recall benchmark flags max_chars=48 budget and 3 dropped low-priority items.",
+        "detail": "working on branch-c-recall",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 1,
+        "task_id": "eval-upgrade-20261223-longtask",
+        "created_at": "2026-12-23T15:14:41.17450917Z",
+        "updated_at": "2026-12-23T15:14:41.17450917Z"
+      },
+      "task_id": "eval-upgrade-20261223-longtask"
+    }
+  },
+  {
+    "method": "PATCH",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-c-recall/status",
+    "status": 200,
+    "elapsed_ms": 10.064,
+    "response_bytes": 547,
+    "response": {
+      "node": {
+        "node_id": "branch-c-recall",
+        "parent_id": "branch-a-build",
+        "depends_on": [
+          "branch-a-build",
+          "branch-b-migrate"
+        ],
+        "status": "done",
+        "summary": "Branch C (EN): recall benchmark flags max_chars=48 budget and 3 dropped low-priority items.",
+        "detail": "working on branch-c-recall",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 2,
+        "task_id": "eval-upgrade-20261223-longtask",
+        "created_at": "2026-12-23T15:14:41.17450917Z",
+        "updated_at": "2026-12-23T15:14:41.184698004Z"
+      },
+      "task_id": "eval-upgrade-20261223-longtask"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-c-recall/refs",
+    "status": 200,
+    "elapsed_ms": 10.147,
+    "response_bytes": 604,
+    "response": {
+      "node": {
+        "node_id": "branch-c-recall",
+        "parent_id": "branch-a-build",
+        "depends_on": [
+          "branch-a-build",
+          "branch-b-migrate"
+        ],
+        "status": "done",
+        "summary": "Branch C (EN): recall benchmark flags max_chars=48 budget and 3 dropped low-priority items.",
+        "detail": "working on branch-c-recall",
+        "refs": [
+          "lims://local/997155488d230b026a1ae4de30e71e97"
+        ],
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 3,
+        "task_id": "eval-upgrade-20261223-longtask",
+        "created_at": "2026-12-23T15:14:41.17450917Z",
+        "updated_at": "2026-12-23T15:14:41.195074153Z"
+      },
+      "task_id": "eval-upgrade-20261223-longtask"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes",
+    "status": 201,
+    "elapsed_ms": 10.061,
+    "response_bytes": 559,
+    "response": {
+      "node": {
+        "node_id": "branch-d-verify",
+        "parent_id": "branch-c-recall",
+        "depends_on": [
+          "branch-c-recall"
+        ],
+        "status": "running",
+        "summary": "分支 D（中文）：端到端验收确认重启后 SQLite 原文 sha256 一致，跨租户访问被 403 拒绝。",
+        "detail": "working on branch-d-verify",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 1,
+        "task_id": "eval-upgrade-20261223-longtask",
+        "created_at": "2026-12-23T15:14:41.205195234Z",
+        "updated_at": "2026-12-23T15:14:41.205195234Z"
+      },
+      "task_id": "eval-upgrade-20261223-longtask"
+    }
+  },
+  {
+    "method": "PATCH",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-d-verify/status",
+    "status": 200,
+    "elapsed_ms": 10.021,
+    "response_bytes": 556,
+    "response": {
+      "node": {
+        "node_id": "branch-d-verify",
+        "parent_id": "branch-c-recall",
+        "depends_on": [
+          "branch-c-recall"
+        ],
+        "status": "done",
+        "summary": "分支 D（中文）：端到端验收确认重启后 SQLite 原文 sha256 一致，跨租户访问被 403 拒绝。",
+        "detail": "working on branch-d-verify",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 2,
+        "task_id": "eval-upgrade-20261223-longtask",
+        "created_at": "2026-12-23T15:14:41.205195234Z",
+        "updated_at": "2026-12-23T15:14:41.215589365Z"
+      },
+      "task_id": "eval-upgrade-20261223-longtask"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-d-verify/refs",
+    "status": 200,
+    "elapsed_ms": 10.136,
+    "response_bytes": 613,
+    "response": {
+      "node": {
+        "node_id": "branch-d-verify",
+        "parent_id": "branch-c-recall",
+        "depends_on": [
+          "branch-c-recall"
+        ],
+        "status": "done",
+        "summary": "分支 D（中文）：端到端验收确认重启后 SQLite 原文 sha256 一致，跨租户访问被 403 拒绝。",
+        "detail": "working on branch-d-verify",
+        "refs": [
+          "lims://local/4d49532e61c12795f2a7f0442c99a9fd"
+        ],
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 3,
+        "task_id": "eval-upgrade-20261223-longtask",
+        "created_at": "2026-12-23T15:14:41.205195234Z",
+        "updated_at": "2026-12-23T15:14:41.225758412Z"
+      },
+      "task_id": "eval-upgrade-20261223-longtask"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/memories",
+    "status": 201,
+    "elapsed_ms": 9.944,
+    "response_bytes": 559,
+    "response": {
+      "memory_id": "001a2a37803d4855db55414738873",
+      "idempotency_key": "",
+      "tenant_id": "eval-tenant",
+      "user_id": "eval-author",
+      "visibility": "tenant",
+      "permission": {
+        "owner": "eval-author"
+      },
+      "permission_level": "internal",
+      "memory_kind": "procedure",
+      "fact": "EVIDENCE-DOC: 做法留痕 evidence for eval-skill-upgrade-procedure v1.1.0; verified by restart recovery + reviewer transition.",
+      "reference_frame": {},
+      "recorded_at": "2026-12-23T15:14:41.236109514Z",
+      "confidence": 0,
+      "source": "eval-fixture",
+      "version": 1,
+      "provenance": "",
+      "vector_status": "",
+      "is_historical": false,
+      "layer": "L1"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/assets",
+    "status": 201,
+    "elapsed_ms": 29.753,
+    "response_bytes": 753,
+    "response": {
+      "tenant_id": "eval-tenant",
+      "asset_id": "eval-skill-upgrade-procedure",
+      "version": "1.1.0",
+      "scope": {
+        "tenant_id": "eval-tenant",
+        "owner": "eval-author",
+        "visibility": "tenant",
+        "permission": {
+          "owner": "eval-author",
+          "readers": [
+            "eval-owner",
+            "eval-reviewer"
+          ]
+        }
+      },
+      "lifecycle": "draft",
+      "trust": {
+        "level": "provisional"
+      },
+      "evidence": [
+        {
+          "evidence_id": "ev-memory-1",
+          "kind": "memory",
+          "ref": "001a2a37803d4855db55414738873",
+          "title": "upgrade evidence memory",
+          "summary": "real backend memory",
+          "state": "valid",
+          "state_detail": "memory source reachable",
+          "resolved_at": "2026-12-23T15:14:41.260244268Z",
+          "added_by": "eval-author",
+          "added_at": "2026-12-23T15:14:41.260244268Z"
+        }
+      ],
+      "created_by": "eval-author",
+      "created_at": "2026-12-23T15:14:41.260240786Z",
+      "updated_at": "2026-12-23T15:14:41.260415908Z"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/assets/eval-skill-upgrade-procedure/versions/1.1.0/transition",
+    "status": 200,
+    "elapsed_ms": 10.114,
+    "response_bytes": 867,
+    "response": {
+      "tenant_id": "eval-tenant",
+      "asset_id": "eval-skill-upgrade-procedure",
+      "version": "1.1.0",
+      "scope": {
+        "tenant_id": "eval-tenant",
+        "owner": "eval-author",
+        "visibility": "tenant",
+        "permission": {
+          "owner": "eval-author",
+          "readers": [
+            "eval-owner",
+            "eval-reviewer"
+          ]
+        }
+      },
+      "lifecycle": "reviewed",
+      "trust": {
+        "level": "provisional"
+      },
+      "evidence": [
+        {
+          "evidence_id": "ev-memory-1",
+          "kind": "memory",
+          "ref": "001a2a37803d4855db55414738873",
+          "title": "upgrade evidence memory",
+          "summary": "real backend memory",
+          "state": "valid",
+          "state_detail": "memory source reachable",
+          "resolved_at": "2026-12-23T15:14:41.27623675Z",
+          "added_by": "eval-author",
+          "added_at": "2026-12-23T15:14:41.260244268Z"
+        }
+      ],
+      "created_by": "eval-author",
+      "created_at": "2026-12-23T15:14:41.260240786Z",
+      "updated_at": "2026-12-23T15:14:41.276711197Z",
+      "reviewed_by": "eval-reviewer",
+      "reviewed_at": "2026-12-23T15:14:41.276326693Z",
+      "reason": "eval: evidence verified"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/assets/eval-skill-upgrade-procedure/versions/1.1.0/transition",
+    "status": 200,
+    "elapsed_ms": 20.288,
+    "response_bytes": 954,
+    "response": {
+      "tenant_id": "eval-tenant",
+      "asset_id": "eval-skill-upgrade-procedure",
+      "version": "1.1.0",
+      "scope": {
+        "tenant_id": "eval-tenant",
+        "owner": "eval-author",
+        "visibility": "tenant",
+        "permission": {
+          "owner": "eval-author",
+          "readers": [
+            "eval-owner",
+            "eval-reviewer"
+          ]
+        }
+      },
+      "lifecycle": "active",
+      "trust": {
+        "level": "provisional"
+      },
+      "evidence": [
+        {
+          "evidence_id": "ev-memory-1",
+          "kind": "memory",
+          "ref": "001a2a37803d4855db55414738873",
+          "title": "upgrade evidence memory",
+          "summary": "real backend memory",
+          "state": "valid",
+          "state_detail": "memory source reachable",
+          "resolved_at": "2026-12-23T15:14:41.286375885Z",
+          "added_by": "eval-author",
+          "added_at": "2026-12-23T15:14:41.260244268Z"
+        }
+      ],
+      "created_by": "eval-author",
+      "created_at": "2026-12-23T15:14:41.260240786Z",
+      "updated_at": "2026-12-23T15:14:41.286907057Z",
+      "reviewed_by": "eval-reviewer",
+      "reviewed_at": "2026-12-23T15:14:41.276326693Z",
+      "activated_by": "eval-reviewer",
+      "activated_at": "2026-12-23T15:14:41.286487442Z",
+      "reason": "eval: promote reviewed procedure"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/loadouts",
+    "status": 201,
+    "elapsed_ms": 15.029,
+    "response_bytes": 520,
+    "response": {
+      "loadout_id": "eval-upgrade-default",
+      "version": "1.0.0",
+      "description": "fixture loadout for upgrade acceptance experiment",
+      "scope": {
+        "tenant_id": "eval-tenant"
+      },
+      "is_default": true,
+      "categories": [
+        {
+          "name": "facts",
+          "asset_kind": "memory",
+          "memory_kinds": [
+            "fact",
+            "procedure",
+            "goal",
+            "event",
+            "preference"
+          ],
+          "priority": 10
+        },
+        {
+          "name": "skills",
+          "asset_kind": "skill",
+          "priority": 20
+        }
+      ],
+      "default_budget": {
+        "max_items": 3,
+        "max_chars": 512,
+        "max_bytes": 2048,
+        "timeout_ms": 3000
+      },
+      "created_by": "eval-reviewer",
+      "created_at": "2026-12-23T15:14:41.306541725Z"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/assets",
+    "status": 201,
+    "elapsed_ms": 20.472,
+    "response_bytes": 750,
+    "response": {
+      "tenant_id": "eval-tenant",
+      "asset_id": "eval-skill-bad-transition",
+      "version": "1.0.0",
+      "scope": {
+        "tenant_id": "eval-tenant",
+        "owner": "eval-author",
+        "visibility": "tenant",
+        "permission": {
+          "owner": "eval-author",
+          "readers": [
+            "eval-owner",
+            "eval-reviewer"
+          ]
+        }
+      },
+      "lifecycle": "draft",
+      "trust": {
+        "level": "provisional"
+      },
+      "evidence": [
+        {
+          "evidence_id": "ev-memory-1",
+          "kind": "memory",
+          "ref": "001a2a37803d4855db55414738873",
+          "title": "upgrade evidence memory",
+          "summary": "real backend memory",
+          "state": "valid",
+          "state_detail": "memory source reachable",
+          "resolved_at": "2026-12-23T15:14:41.330954725Z",
+          "added_by": "eval-author",
+          "added_at": "2026-12-23T15:14:41.330954725Z"
+        }
+      ],
+      "created_by": "eval-author",
+      "created_at": "2026-12-23T15:14:41.330952724Z",
+      "updated_at": "2026-12-23T15:14:41.331115317Z"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/assets/eval-skill-bad-transition/versions/1.0.0/transition",
+    "status": 409,
+    "elapsed_ms": 1.162,
+    "response_bytes": 109,
+    "response": {
+      "code": "invalid_transition",
+      "error": "invalid asset lifecycle transition: draft -> active not allowed"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/view?expand=summary",
+    "status": 404,
+    "elapsed_ms": 1.102,
+    "response_bytes": 206,
+    "response": {
+      "code": "task_not_found",
+      "error": "task_canvas: task_not_found: task \"eval-upgrade-20261223-longtask\" not found",
+      "message": "task_canvas: task_not_found: task \"eval-upgrade-20261223-longtask\" not found"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-a-build/ref?ref=lims://local/38b8e486c89e235cd32148c83dda9054",
+    "status": 404,
+    "elapsed_ms": 0.807,
+    "response_bytes": 206,
+    "response": {
+      "code": "task_not_found",
+      "error": "task_canvas: task_not_found: task \"eval-upgrade-20261223-longtask\" not found",
+      "message": "task_canvas: task_not_found: task \"eval-upgrade-20261223-longtask\" not found"
+    }
+  },
+  {
+    "method": "PATCH",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-a-build/status",
+    "status": 409,
+    "elapsed_ms": 0.932,
+    "response_bytes": 214,
+    "response": {
+      "code": "version_conflict",
+      "error": "task_canvas: version_conflict: node \"branch-a-build\" version is 3, expected 999",
+      "message": "task_canvas: version_conflict: node \"branch-a-build\" version is 3, expected 999"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes",
+    "status": 409,
+    "elapsed_ms": 0.796,
+    "response_bytes": 262,
+    "response": {
+      "code": "dangling_ref",
+      "error": "task_canvas: dangling_ref: ref \"lims://local/00000000000000000000000000000000\" does not exist in RefStore",
+      "message": "task_canvas: dangling_ref: ref \"lims://local/00000000000000000000000000000000\" does not exist in RefStore"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/tools/memory/recall/budget",
+    "status": 422,
+    "elapsed_ms": 0.817,
+    "response_bytes": 94,
+    "response": {
+      "code": "recall_budget_invalid",
+      "error": "invalid recall budget: max_items must be >= 0"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/tools/memory/recall/budget",
+    "status": 200,
+    "elapsed_ms": 2.702,
+    "response_bytes": 1528,
+    "response": {
+      "tenant_id": "eval-tenant",
+      "role": "user",
+      "loadout_id": "eval-upgrade-default",
+      "loadout_version": "1.0.0",
+      "items": [
+        {
+          "kind": "skill",
+          "id": "eval-skill-upgrade-procedure",
+          "version": "1.1.0",
+          "category": "skills",
+          "title": "lightmem upgrade verification procedure",
+          "text": "做法：升级 lightmem 时先在 Solo + SQLite 启停一次，核对画布摘要与 re",
+          "summary": "做法：升级 lightmem 时先在 Solo + SQLite 启停一次，核对画布摘要与 ref 原文 sha256，再以 reviewer 审核带真实 memory 证据的 Skill 版本。",
+          "score": 1,
+          "rank": 1,
+          "priority": 20,
+          "status": "active",
+          "matched_on": [
+            "keyword:lightmem"
+          ],
+          "evidence_refs": [
+            {
+              "evidence_id": "ev-memory-1",
+              "kind": "memory",
+              "ref": "001a2a37803d4855db55414738873",
+              "title": "upgrade evidence memory",
+              "summary": "real backend memory"
+            }
+          ],
+          "evidence_summary": "real backend memory",
+          "trust": {
+            "level": "provisional"
+          },
+          "truncated": true,
+          "truncation_reason": "max_chars+max_bytes",
+          "included_runes": 48,
+          "included_bytes": 88,
+          "included_tokens": -1
+        }
+      ],
+      "usage": {
+        "max_items": 2,
+        "max_chars": 48,
+        "max_bytes": 144,
+        "max_tokens": 0,
+        "timeout_ms": 3000,
+        "items": 1,
+        "chars": 48,
+        "bytes": 88,
+        "tokens": 0,
+        "remaining_items": 1,
+        "remaining_chars": 0,
+        "remaining_bytes": 56,
+        "remaining_tokens": -1,
+        "tokens_counted": false
+      },
+      "truncated_items": 1,
+      "excluded_counts": {
+        "max_chars": 1
+      },
+      "degraded": false,
+      "query": "lightmem upgrade 画布 验收",
+      "memory_candidate_count": 1,
+      "skill_candidate_count": 1,
+      "skill_excluded_by_evidence": 0,
+      "skill_excluded_by_governance": 0,
+      "ranking_primitive": "memory:rrf_rank_fusion;skill:governed_rank_fusion_adapter"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/view?expand=summary&max_nodes=20",
+    "status": 200,
+    "elapsed_ms": 1.128,
+    "response_bytes": 2000,
+    "response": {
+      "task": {
+        "task_id": "eval-upgrade-20261223-longtask",
+        "tenant_id": "eval-tenant",
+        "owner_id": "eval-owner",
+        "visibility": "tenant",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 13,
+        "created_at": "2026-12-23T15:14:40.936442552Z",
+        "updated_at": "2026-12-23T15:14:41.225758412Z"
+      },
+      "view": {
+        "task_id": "eval-upgrade-20261223-longtask",
+        "expand": "summary",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "nodes": [
+          {
+            "node_id": "branch-a-build",
+            "status": "done",
+            "summary": "Branch A (EN): build log pinpoints commit 7f3a91c and timeout 180s in job build-core.",
+            "ref_count": 1,
+            "refs": [
+              "lims://local/38b8e486c89e235cd32148c83dda9054"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-b-migrate",
+            "status": "done",
+            "summary": "分支 B（中文）：SQLite 迁移日志指出 task_canvas_nodes 索引 idx_task_canvas_nodes_task 与旧事务冲突。",
+            "parent_id": "branch-a-build",
+            "depends_on": [
+              "branch-a-build"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/8f7d63e26525c84eaf180c761730668c"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-c-recall",
+            "status": "done",
+            "summary": "Branch C (EN): recall benchmark flags max_chars=48 budget and 3 dropped low-priority items.",
+            "parent_id": "branch-a-build",
+            "depends_on": [
+              "branch-a-build",
+              "branch-b-migrate"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/997155488d230b026a1ae4de30e71e97"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-d-verify",
+            "status": "done",
+            "summary": "分支 D（中文）：端到端验收确认重启后 SQLite 原文 sha256 一致，跨租户访问被 403 拒绝。",
+            "parent_id": "branch-c-recall",
+            "depends_on": [
+              "branch-c-recall"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/4d49532e61c12795f2a7f0442c99a9fd"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          }
+        ],
+        "total_nodes": 4
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-b-migrate",
+    "status": 200,
+    "elapsed_ms": 1.041,
+    "response_bytes": 2454,
+    "response": {
+      "task": {
+        "task_id": "eval-upgrade-20261223-longtask",
+        "tenant_id": "eval-tenant",
+        "owner_id": "eval-owner",
+        "visibility": "tenant",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 13,
+        "created_at": "2026-12-23T15:14:40.936442552Z",
+        "updated_at": "2026-12-23T15:14:41.225758412Z"
+      },
+      "view": {
+        "task_id": "eval-upgrade-20261223-longtask",
+        "expand": "detail",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "nodes": [
+          {
+            "node_id": "branch-a-build",
+            "status": "done",
+            "summary": "Branch A (EN): build log pinpoints commit 7f3a91c and timeout 180s in job build-core.",
+            "ref_count": 1,
+            "refs": [
+              "lims://local/38b8e486c89e235cd32148c83dda9054"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-b-migrate",
+            "status": "done",
+            "summary": "分支 B（中文）：SQLite 迁移日志指出 task_canvas_nodes 索引 idx_task_canvas_nodes_task 与旧事务冲突。",
+            "parent_id": "branch-a-build",
+            "depends_on": [
+              "branch-a-build"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/8f7d63e26525c84eaf180c761730668c"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-c-recall",
+            "status": "done",
+            "summary": "Branch C (EN): recall benchmark flags max_chars=48 budget and 3 dropped low-priority items.",
+            "parent_id": "branch-a-build",
+            "depends_on": [
+              "branch-a-build",
+              "branch-b-migrate"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/997155488d230b026a1ae4de30e71e97"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-d-verify",
+            "status": "done",
+            "summary": "分支 D（中文）：端到端验收确认重启后 SQLite 原文 sha256 一致，跨租户访问被 403 拒绝。",
+            "parent_id": "branch-c-recall",
+            "depends_on": [
+              "branch-c-recall"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/4d49532e61c12795f2a7f0442c99a9fd"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          }
+        ],
+        "detail": {
+          "node_id": "branch-b-migrate",
+          "status": "done",
+          "summary": "分支 B（中文）：SQLite 迁移日志指出 task_canvas_nodes 索引 idx_task_canvas_nodes_task 与旧事务冲突。",
+          "parent_id": "branch-a-build",
+          "depends_on": [
+            "branch-a-build"
+          ],
+          "ref_count": 1,
+          "refs": [
+            "lims://local/8f7d63e26525c84eaf180c761730668c"
+          ],
+          "version": 3,
+          "scope": {
+            "tenant_id": "eval-tenant",
+            "user_id": "eval-owner",
+            "visibility": "tenant"
+          },
+          "detail": "working on branch-b-migrate"
+        },
+        "total_nodes": 4
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-b-migrate/ref?ref=lims://local/8f7d63e26525c84eaf180c761730668c&max_bytes=65536",
+    "status": 200,
+    "elapsed_ms": 1.198,
+    "response_bytes": 7369,
+    "response": {
+      "task_id": "eval-upgrade-20261223-longtask",
+      "node_id": "branch-b-migrate",
+      "ref": "lims://local/8f7d63e26525c84eaf180c761730668c",
+      "content": "KEY DETAILS (must survive offload):\n关键结论=先在事务外执行 PRAGMA busy_timeout=5000\n冲突索引=idx_task_canvas_nodes_task\n回退点=snapshot-2026-12-23-0400\n复核人=eval-reviewer\n[MIGRATE-B] 采样点 0：缓存命中率 0.90，队列深度 0，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 1：缓存命中率 0.91，队列深度 1，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 2：缓存命中率 0.92，队列深度 2，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 3：缓存命中率 0.93，队列深度 3，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 4：缓存命中率 0.94，队列深度 4，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 5：缓存命中率 0.95，队列深度 5，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 6：缓存命中率 0.96，队列深度 6，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 7：缓存命中率 0.97，队列深度 0，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 8：缓存命中率 0.98，队列深度 1，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 9：缓存命中率 0.99，队列深度 2，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 10：缓存命中率 0.90，队列深度 3，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 11：缓存命中率 0.91，队列深度 4，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 12：缓存命中率 0.92，队列深度 5，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 13：缓存命中率 0.93，队列深度 6，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 14：缓存命中率 0.94，队列深度 0，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 15：缓存命中率 0.95，队列深度 1，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 16：缓存命中率 0.96，队列深度 2，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 17：缓存命中率 0.97，队列深度 3，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 18：缓存命中率 0.98，队列深度 4，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 19：缓存命中率 0.99，队列深度 5，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 20：缓存命中率 0.90，队列深度 6，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 21：缓存命中率 0.91，队列深度 0，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 22：缓存命中率 0.92，队列深度 1，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 23：缓存命中率 0.93，队列深度 2，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 24：缓存命中率 0.94，队列深度 3，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 25：缓存命中率 0.95，队列深度 4，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 26：缓存命中率 0.96，队列深度 5，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 27：缓存命中率 0.97，队列深度 6，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。",
+      "bytes": 7128,
+      "total_bytes": 7128,
+      "truncated": false,
+      "max_bytes": 65536
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/tools/memory/recall/budget",
+    "status": 200,
+    "elapsed_ms": 2.485,
+    "response_bytes": 1872,
+    "response": {
+      "tenant_id": "eval-tenant",
+      "role": "user",
+      "loadout_id": "eval-upgrade-default",
+      "loadout_version": "1.0.0",
+      "items": [
+        {
+          "kind": "skill",
+          "id": "eval-skill-upgrade-procedure",
+          "version": "1.1.0",
+          "category": "skills",
+          "title": "lightmem upgrade verification procedure",
+          "text": "做法：升级 lightmem 时先在 Solo + SQLite 启停一次，核对画布摘要与 ref 原文 sha256，再以 reviewer 审核带真实 memory 证据的 Skill 版本。",
+          "summary": "做法：升级 lightmem 时先在 Solo + SQLite 启停一次，核对画布摘要与 ref 原文 sha256，再以 reviewer 审核带真实 memory 证据的 Skill 版本。",
+          "score": 1,
+          "rank": 1,
+          "priority": 20,
+          "status": "active",
+          "matched_on": [
+            "keyword:lightmem"
+          ],
+          "evidence_refs": [
+            {
+              "evidence_id": "ev-memory-1",
+              "kind": "memory",
+              "ref": "001a2a37803d4855db55414738873",
+              "title": "upgrade evidence memory",
+              "summary": "real backend memory"
+            }
+          ],
+          "evidence_summary": "real backend memory",
+          "trust": {
+            "level": "provisional"
+          },
+          "included_runes": 98,
+          "included_bytes": 170
+        },
+        {
+          "kind": "memory",
+          "id": "001a2a37803d4855db55414738873",
+          "version": "1",
+          "category": "facts",
+          "text": "EVIDENCE-DOC: 做法留痕 evidence for eval-skill-upgrade-procedure v1.1.0; verified by restart recovery + reviewer transition.",
+          "score": 0.9946236559139783,
+          "rank": 1,
+          "priority": 10,
+          "layer": "L1",
+          "memory_kind": "procedure",
+          "included_runes": 120,
+          "included_bytes": 128
+        }
+      ],
+      "usage": {
+        "max_items": 3,
+        "max_chars": 512,
+        "max_bytes": 2048,
+        "max_tokens": 0,
+        "timeout_ms": 3000,
+        "items": 2,
+        "chars": 218,
+        "bytes": 298,
+        "tokens": 0,
+        "remaining_items": 1,
+        "remaining_chars": 294,
+        "remaining_bytes": 1750,
+        "remaining_tokens": -1,
+        "tokens_counted": false
+      },
+      "truncated_items": 0,
+      "degraded": false,
+      "query": "lightmem upgrade procedure 画布 验收",
+      "memory_candidate_count": 1,
+      "skill_candidate_count": 1,
+      "skill_excluded_by_evidence": 0,
+      "skill_excluded_by_governance": 0,
+      "ranking_primitive": "memory:rrf_rank_fusion;skill:governed_rank_fusion_adapter"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/assets/recall",
+    "status": 200,
+    "elapsed_ms": 1.701,
+    "response_bytes": 1348,
+    "response": {
+      "tenant_id": "eval-tenant",
+      "query": "lightmem upgrade 画布 验收",
+      "candidates": [
+        {
+          "asset_id": "eval-skill-upgrade-procedure",
+          "version": "1.1.0",
+          "name": "lightmem upgrade verification procedure",
+          "summary": "做法：升级 lightmem 时先在 Solo + SQLite 启停一次，核对画布摘要与 ref 原文 sha256，再以 reviewer 审核带真实 memory 证据的 Skill 版本。",
+          "status": "active",
+          "score": 1,
+          "matched_on": [
+            "keyword:lightmem"
+          ],
+          "triggers": {
+            "keywords": [
+              "lightmem",
+              "upgrade",
+              "画布",
+              "验收"
+            ]
+          },
+          "boundary": {},
+          "scope": {
+            "tenant_id": "eval-tenant",
+            "owner": "eval-author",
+            "visibility": "tenant",
+            "permission": {
+              "owner": "eval-author",
+              "readers": [
+                "eval-owner",
+                "eval-reviewer"
+              ]
+            }
+          },
+          "trust": {
+            "level": "provisional"
+          },
+          "evidence": [
+            {
+              "evidence_id": "ev-memory-1",
+              "kind": "memory",
+              "ref": "001a2a37803d4855db55414738873",
+              "title": "upgrade evidence memory",
+              "summary": "real backend memory",
+              "state": "valid",
+              "state_detail": "memory source reachable",
+              "resolved_at": "2026-12-23T15:14:41.286375885Z",
+              "added_by": "eval-author",
+              "added_at": "2026-12-23T15:14:41.260244268Z"
+            }
+          ],
+          "evidence_refs": [
+            {
+              "evidence_id": "ev-memory-1",
+              "kind": "memory",
+              "ref": "001a2a37803d4855db55414738873",
+              "title": "upgrade evidence memory",
+              "summary": "real backend memory"
+            }
+          ],
+          "evidence_summary": "real backend memory"
+        }
+      ],
+      "excluded_by_evidence": 0,
+      "excluded_by_governance": 0,
+      "ranking_primitive": "rank_fusion_adapter"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/view?expand=summary&max_nodes=20",
+    "status": 200,
+    "elapsed_ms": 1.772,
+    "response_bytes": 2000,
+    "response": {
+      "task": {
+        "task_id": "eval-upgrade-20261223-longtask",
+        "tenant_id": "eval-tenant",
+        "owner_id": "eval-owner",
+        "visibility": "tenant",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 13,
+        "created_at": "2026-12-23T15:14:40.936442552Z",
+        "updated_at": "2026-12-23T15:14:41.225758412Z"
+      },
+      "view": {
+        "task_id": "eval-upgrade-20261223-longtask",
+        "expand": "summary",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "nodes": [
+          {
+            "node_id": "branch-a-build",
+            "status": "done",
+            "summary": "Branch A (EN): build log pinpoints commit 7f3a91c and timeout 180s in job build-core.",
+            "ref_count": 1,
+            "refs": [
+              "lims://local/38b8e486c89e235cd32148c83dda9054"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-b-migrate",
+            "status": "done",
+            "summary": "分支 B（中文）：SQLite 迁移日志指出 task_canvas_nodes 索引 idx_task_canvas_nodes_task 与旧事务冲突。",
+            "parent_id": "branch-a-build",
+            "depends_on": [
+              "branch-a-build"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/8f7d63e26525c84eaf180c761730668c"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-c-recall",
+            "status": "done",
+            "summary": "Branch C (EN): recall benchmark flags max_chars=48 budget and 3 dropped low-priority items.",
+            "parent_id": "branch-a-build",
+            "depends_on": [
+              "branch-a-build",
+              "branch-b-migrate"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/997155488d230b026a1ae4de30e71e97"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-d-verify",
+            "status": "done",
+            "summary": "分支 D（中文）：端到端验收确认重启后 SQLite 原文 sha256 一致，跨租户访问被 403 拒绝。",
+            "parent_id": "branch-c-recall",
+            "depends_on": [
+              "branch-c-recall"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/4d49532e61c12795f2a7f0442c99a9fd"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          }
+        ],
+        "total_nodes": 4
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-b-migrate",
+    "status": 200,
+    "elapsed_ms": 0.971,
+    "response_bytes": 2454,
+    "response": {
+      "task": {
+        "task_id": "eval-upgrade-20261223-longtask",
+        "tenant_id": "eval-tenant",
+        "owner_id": "eval-owner",
+        "visibility": "tenant",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 13,
+        "created_at": "2026-12-23T15:14:40.936442552Z",
+        "updated_at": "2026-12-23T15:14:41.225758412Z"
+      },
+      "view": {
+        "task_id": "eval-upgrade-20261223-longtask",
+        "expand": "detail",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "nodes": [
+          {
+            "node_id": "branch-a-build",
+            "status": "done",
+            "summary": "Branch A (EN): build log pinpoints commit 7f3a91c and timeout 180s in job build-core.",
+            "ref_count": 1,
+            "refs": [
+              "lims://local/38b8e486c89e235cd32148c83dda9054"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-b-migrate",
+            "status": "done",
+            "summary": "分支 B（中文）：SQLite 迁移日志指出 task_canvas_nodes 索引 idx_task_canvas_nodes_task 与旧事务冲突。",
+            "parent_id": "branch-a-build",
+            "depends_on": [
+              "branch-a-build"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/8f7d63e26525c84eaf180c761730668c"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-c-recall",
+            "status": "done",
+            "summary": "Branch C (EN): recall benchmark flags max_chars=48 budget and 3 dropped low-priority items.",
+            "parent_id": "branch-a-build",
+            "depends_on": [
+              "branch-a-build",
+              "branch-b-migrate"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/997155488d230b026a1ae4de30e71e97"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-d-verify",
+            "status": "done",
+            "summary": "分支 D（中文）：端到端验收确认重启后 SQLite 原文 sha256 一致，跨租户访问被 403 拒绝。",
+            "parent_id": "branch-c-recall",
+            "depends_on": [
+              "branch-c-recall"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/4d49532e61c12795f2a7f0442c99a9fd"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          }
+        ],
+        "detail": {
+          "node_id": "branch-b-migrate",
+          "status": "done",
+          "summary": "分支 B（中文）：SQLite 迁移日志指出 task_canvas_nodes 索引 idx_task_canvas_nodes_task 与旧事务冲突。",
+          "parent_id": "branch-a-build",
+          "depends_on": [
+            "branch-a-build"
+          ],
+          "ref_count": 1,
+          "refs": [
+            "lims://local/8f7d63e26525c84eaf180c761730668c"
+          ],
+          "version": 3,
+          "scope": {
+            "tenant_id": "eval-tenant",
+            "user_id": "eval-owner",
+            "visibility": "tenant"
+          },
+          "detail": "working on branch-b-migrate"
+        },
+        "total_nodes": 4
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-b-migrate/ref?ref=lims://local/8f7d63e26525c84eaf180c761730668c&max_bytes=65536",
+    "status": 200,
+    "elapsed_ms": 1.546,
+    "response_bytes": 7369,
+    "response": {
+      "task_id": "eval-upgrade-20261223-longtask",
+      "node_id": "branch-b-migrate",
+      "ref": "lims://local/8f7d63e26525c84eaf180c761730668c",
+      "content": "KEY DETAILS (must survive offload):\n关键结论=先在事务外执行 PRAGMA busy_timeout=5000\n冲突索引=idx_task_canvas_nodes_task\n回退点=snapshot-2026-12-23-0400\n复核人=eval-reviewer\n[MIGRATE-B] 采样点 0：缓存命中率 0.90，队列深度 0，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 1：缓存命中率 0.91，队列深度 1，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 2：缓存命中率 0.92，队列深度 2，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 3：缓存命中率 0.93，队列深度 3，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 4：缓存命中率 0.94，队列深度 4，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 5：缓存命中率 0.95，队列深度 5，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 6：缓存命中率 0.96，队列深度 6，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 7：缓存命中率 0.97，队列深度 0，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 8：缓存命中率 0.98，队列深度 1，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 9：缓存命中率 0.99，队列深度 2，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 10：缓存命中率 0.90，队列深度 3，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 11：缓存命中率 0.91，队列深度 4，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 12：缓存命中率 0.92，队列深度 5，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 13：缓存命中率 0.93，队列深度 6，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 14：缓存命中率 0.94，队列深度 0，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 15：缓存命中率 0.95，队列深度 1，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 16：缓存命中率 0.96，队列深度 2，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 17：缓存命中率 0.97，队列深度 3，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 18：缓存命中率 0.98，队列深度 4，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 19：缓存命中率 0.99，队列深度 5，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 20：缓存命中率 0.90，队列深度 6，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 21：缓存命中率 0.91，队列深度 0，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 22：缓存命中率 0.92，队列深度 1，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 23：缓存命中率 0.93，队列深度 2，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 24：缓存命中率 0.94，队列深度 3，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 25：缓存命中率 0.95，队列深度 4，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 26：缓存命中率 0.96，队列深度 5，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 27：缓存命中率 0.97，队列深度 6，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。",
+      "bytes": 7128,
+      "total_bytes": 7128,
+      "truncated": false,
+      "max_bytes": 65536
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/tools/memory/recall/budget",
+    "status": 200,
+    "elapsed_ms": 3.357,
+    "response_bytes": 1872,
+    "response": {
+      "tenant_id": "eval-tenant",
+      "role": "user",
+      "loadout_id": "eval-upgrade-default",
+      "loadout_version": "1.0.0",
+      "items": [
+        {
+          "kind": "skill",
+          "id": "eval-skill-upgrade-procedure",
+          "version": "1.1.0",
+          "category": "skills",
+          "title": "lightmem upgrade verification procedure",
+          "text": "做法：升级 lightmem 时先在 Solo + SQLite 启停一次，核对画布摘要与 ref 原文 sha256，再以 reviewer 审核带真实 memory 证据的 Skill 版本。",
+          "summary": "做法：升级 lightmem 时先在 Solo + SQLite 启停一次，核对画布摘要与 ref 原文 sha256，再以 reviewer 审核带真实 memory 证据的 Skill 版本。",
+          "score": 1,
+          "rank": 1,
+          "priority": 20,
+          "status": "active",
+          "matched_on": [
+            "keyword:lightmem"
+          ],
+          "evidence_refs": [
+            {
+              "evidence_id": "ev-memory-1",
+              "kind": "memory",
+              "ref": "001a2a37803d4855db55414738873",
+              "title": "upgrade evidence memory",
+              "summary": "real backend memory"
+            }
+          ],
+          "evidence_summary": "real backend memory",
+          "trust": {
+            "level": "provisional"
+          },
+          "included_runes": 98,
+          "included_bytes": 170
+        },
+        {
+          "kind": "memory",
+          "id": "001a2a37803d4855db55414738873",
+          "version": "1",
+          "category": "facts",
+          "text": "EVIDENCE-DOC: 做法留痕 evidence for eval-skill-upgrade-procedure v1.1.0; verified by restart recovery + reviewer transition.",
+          "score": 0.9962049335863377,
+          "rank": 1,
+          "priority": 10,
+          "layer": "L1",
+          "memory_kind": "procedure",
+          "included_runes": 120,
+          "included_bytes": 128
+        }
+      ],
+      "usage": {
+        "max_items": 3,
+        "max_chars": 512,
+        "max_bytes": 2048,
+        "max_tokens": 0,
+        "timeout_ms": 3000,
+        "items": 2,
+        "chars": 218,
+        "bytes": 298,
+        "tokens": 0,
+        "remaining_items": 1,
+        "remaining_chars": 294,
+        "remaining_bytes": 1750,
+        "remaining_tokens": -1,
+        "tokens_counted": false
+      },
+      "truncated_items": 0,
+      "degraded": false,
+      "query": "lightmem upgrade procedure 画布 验收",
+      "memory_candidate_count": 1,
+      "skill_candidate_count": 1,
+      "skill_excluded_by_evidence": 0,
+      "skill_excluded_by_governance": 0,
+      "ranking_primitive": "memory:rrf_rank_fusion;skill:governed_rank_fusion_adapter"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/assets/recall",
+    "status": 200,
+    "elapsed_ms": 1.697,
+    "response_bytes": 1348,
+    "response": {
+      "tenant_id": "eval-tenant",
+      "query": "lightmem upgrade 画布 验收",
+      "candidates": [
+        {
+          "asset_id": "eval-skill-upgrade-procedure",
+          "version": "1.1.0",
+          "name": "lightmem upgrade verification procedure",
+          "summary": "做法：升级 lightmem 时先在 Solo + SQLite 启停一次，核对画布摘要与 ref 原文 sha256，再以 reviewer 审核带真实 memory 证据的 Skill 版本。",
+          "status": "active",
+          "score": 1,
+          "matched_on": [
+            "keyword:lightmem"
+          ],
+          "triggers": {
+            "keywords": [
+              "lightmem",
+              "upgrade",
+              "画布",
+              "验收"
+            ]
+          },
+          "boundary": {},
+          "scope": {
+            "tenant_id": "eval-tenant",
+            "owner": "eval-author",
+            "visibility": "tenant",
+            "permission": {
+              "owner": "eval-author",
+              "readers": [
+                "eval-owner",
+                "eval-reviewer"
+              ]
+            }
+          },
+          "trust": {
+            "level": "provisional"
+          },
+          "evidence": [
+            {
+              "evidence_id": "ev-memory-1",
+              "kind": "memory",
+              "ref": "001a2a37803d4855db55414738873",
+              "title": "upgrade evidence memory",
+              "summary": "real backend memory",
+              "state": "valid",
+              "state_detail": "memory source reachable",
+              "resolved_at": "2026-12-23T15:14:41.286375885Z",
+              "added_by": "eval-author",
+              "added_at": "2026-12-23T15:14:41.260244268Z"
+            }
+          ],
+          "evidence_refs": [
+            {
+              "evidence_id": "ev-memory-1",
+              "kind": "memory",
+              "ref": "001a2a37803d4855db55414738873",
+              "title": "upgrade evidence memory",
+              "summary": "real backend memory"
+            }
+          ],
+          "evidence_summary": "real backend memory"
+        }
+      ],
+      "excluded_by_evidence": 0,
+      "excluded_by_governance": 0,
+      "ranking_primitive": "rank_fusion_adapter"
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/view?expand=summary&max_nodes=20",
+    "status": 200,
+    "elapsed_ms": 1.789,
+    "response_bytes": 2000,
+    "response": {
+      "task": {
+        "task_id": "eval-upgrade-20261223-longtask",
+        "tenant_id": "eval-tenant",
+        "owner_id": "eval-owner",
+        "visibility": "tenant",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 13,
+        "created_at": "2026-12-23T15:14:40.936442552Z",
+        "updated_at": "2026-12-23T15:14:41.225758412Z"
+      },
+      "view": {
+        "task_id": "eval-upgrade-20261223-longtask",
+        "expand": "summary",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "nodes": [
+          {
+            "node_id": "branch-a-build",
+            "status": "done",
+            "summary": "Branch A (EN): build log pinpoints commit 7f3a91c and timeout 180s in job build-core.",
+            "ref_count": 1,
+            "refs": [
+              "lims://local/38b8e486c89e235cd32148c83dda9054"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-b-migrate",
+            "status": "done",
+            "summary": "分支 B（中文）：SQLite 迁移日志指出 task_canvas_nodes 索引 idx_task_canvas_nodes_task 与旧事务冲突。",
+            "parent_id": "branch-a-build",
+            "depends_on": [
+              "branch-a-build"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/8f7d63e26525c84eaf180c761730668c"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-c-recall",
+            "status": "done",
+            "summary": "Branch C (EN): recall benchmark flags max_chars=48 budget and 3 dropped low-priority items.",
+            "parent_id": "branch-a-build",
+            "depends_on": [
+              "branch-a-build",
+              "branch-b-migrate"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/997155488d230b026a1ae4de30e71e97"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-d-verify",
+            "status": "done",
+            "summary": "分支 D（中文）：端到端验收确认重启后 SQLite 原文 sha256 一致，跨租户访问被 403 拒绝。",
+            "parent_id": "branch-c-recall",
+            "depends_on": [
+              "branch-c-recall"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/4d49532e61c12795f2a7f0442c99a9fd"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          }
+        ],
+        "total_nodes": 4
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-b-migrate",
+    "status": 200,
+    "elapsed_ms": 1.084,
+    "response_bytes": 2454,
+    "response": {
+      "task": {
+        "task_id": "eval-upgrade-20261223-longtask",
+        "tenant_id": "eval-tenant",
+        "owner_id": "eval-owner",
+        "visibility": "tenant",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "version": 13,
+        "created_at": "2026-12-23T15:14:40.936442552Z",
+        "updated_at": "2026-12-23T15:14:41.225758412Z"
+      },
+      "view": {
+        "task_id": "eval-upgrade-20261223-longtask",
+        "expand": "detail",
+        "scope": {
+          "tenant_id": "eval-tenant",
+          "user_id": "eval-owner",
+          "visibility": "tenant"
+        },
+        "nodes": [
+          {
+            "node_id": "branch-a-build",
+            "status": "done",
+            "summary": "Branch A (EN): build log pinpoints commit 7f3a91c and timeout 180s in job build-core.",
+            "ref_count": 1,
+            "refs": [
+              "lims://local/38b8e486c89e235cd32148c83dda9054"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-b-migrate",
+            "status": "done",
+            "summary": "分支 B（中文）：SQLite 迁移日志指出 task_canvas_nodes 索引 idx_task_canvas_nodes_task 与旧事务冲突。",
+            "parent_id": "branch-a-build",
+            "depends_on": [
+              "branch-a-build"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/8f7d63e26525c84eaf180c761730668c"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-c-recall",
+            "status": "done",
+            "summary": "Branch C (EN): recall benchmark flags max_chars=48 budget and 3 dropped low-priority items.",
+            "parent_id": "branch-a-build",
+            "depends_on": [
+              "branch-a-build",
+              "branch-b-migrate"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/997155488d230b026a1ae4de30e71e97"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          },
+          {
+            "node_id": "branch-d-verify",
+            "status": "done",
+            "summary": "分支 D（中文）：端到端验收确认重启后 SQLite 原文 sha256 一致，跨租户访问被 403 拒绝。",
+            "parent_id": "branch-c-recall",
+            "depends_on": [
+              "branch-c-recall"
+            ],
+            "ref_count": 1,
+            "refs": [
+              "lims://local/4d49532e61c12795f2a7f0442c99a9fd"
+            ],
+            "version": 3,
+            "scope": {
+              "tenant_id": "eval-tenant",
+              "user_id": "eval-owner",
+              "visibility": "tenant"
+            }
+          }
+        ],
+        "detail": {
+          "node_id": "branch-b-migrate",
+          "status": "done",
+          "summary": "分支 B（中文）：SQLite 迁移日志指出 task_canvas_nodes 索引 idx_task_canvas_nodes_task 与旧事务冲突。",
+          "parent_id": "branch-a-build",
+          "depends_on": [
+            "branch-a-build"
+          ],
+          "ref_count": 1,
+          "refs": [
+            "lims://local/8f7d63e26525c84eaf180c761730668c"
+          ],
+          "version": 3,
+          "scope": {
+            "tenant_id": "eval-tenant",
+            "user_id": "eval-owner",
+            "visibility": "tenant"
+          },
+          "detail": "working on branch-b-migrate"
+        },
+        "total_nodes": 4
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/task-canvas/tasks/eval-upgrade-20261223-longtask/nodes/branch-b-migrate/ref?ref=lims://local/8f7d63e26525c84eaf180c761730668c&max_bytes=65536",
+    "status": 200,
+    "elapsed_ms": 1.136,
+    "response_bytes": 7369,
+    "response": {
+      "task_id": "eval-upgrade-20261223-longtask",
+      "node_id": "branch-b-migrate",
+      "ref": "lims://local/8f7d63e26525c84eaf180c761730668c",
+      "content": "KEY DETAILS (must survive offload):\n关键结论=先在事务外执行 PRAGMA busy_timeout=5000\n冲突索引=idx_task_canvas_nodes_task\n回退点=snapshot-2026-12-23-0400\n复核人=eval-reviewer\n[MIGRATE-B] 采样点 0：缓存命中率 0.90，队列深度 0，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 1：缓存命中率 0.91，队列深度 1，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 2：缓存命中率 0.92，队列深度 2，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 3：缓存命中率 0.93，队列深度 3，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 4：缓存命中率 0.94，队列深度 4，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 5：缓存命中率 0.95，队列深度 5，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 6：缓存命中率 0.96，队列深度 6，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 7：缓存命中率 0.97，队列深度 0，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 8：缓存命中率 0.98，队列深度 1，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 9：缓存命中率 0.99，队列深度 2，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 10：缓存命中率 0.90，队列深度 3，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 11：缓存命中率 0.91，队列深度 4，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 12：缓存命中率 0.92，队列深度 5，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 13：缓存命中率 0.93，队列深度 6，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 14：缓存命中率 0.94，队列深度 0，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 15：缓存命中率 0.95，队列深度 1，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 16：缓存命中率 0.96，队列深度 2，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 17：缓存命中率 0.97，队列深度 3，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 18：缓存命中率 0.98，队列深度 4，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 19：缓存命中率 0.99，队列深度 5，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 20：缓存命中率 0.90，队列深度 6，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 21：缓存命中率 0.91，队列深度 0，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 22：缓存命中率 0.92，队列深度 1，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 23：缓存命中率 0.93，队列深度 2，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 24：缓存命中率 0.94，队列深度 3，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 25：缓存命中率 0.95，队列深度 4，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 26：缓存命中率 0.96，队列深度 5，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。\n[MIGRATE-B] 采样点 27：缓存命中率 0.97，队列深度 6，检查点校验通过，无异常告警，后台任务保持空闲，磁盘水位在安全区间内，节点心跳正常，日志轮转按计划执行，网络往返延迟稳定。",
+      "bytes": 7128,
+      "total_bytes": 7128,
+      "truncated": false,
+      "max_bytes": 65536
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/tools/memory/recall/budget",
+    "status": 200,
+    "elapsed_ms": 2.785,
+    "response_bytes": 1872,
+    "response": {
+      "tenant_id": "eval-tenant",
+      "role": "user",
+      "loadout_id": "eval-upgrade-default",
+      "loadout_version": "1.0.0",
+      "items": [
+        {
+          "kind": "skill",
+          "id": "eval-skill-upgrade-procedure",
+          "version": "1.1.0",
+          "category": "skills",
+          "title": "lightmem upgrade verification procedure",
+          "text": "做法：升级 lightmem 时先在 Solo + SQLite 启停一次，核对画布摘要与 ref 原文 sha256，再以 reviewer 审核带真实 memory 证据的 Skill 版本。",
+          "summary": "做法：升级 lightmem 时先在 Solo + SQLite 启停一次，核对画布摘要与 ref 原文 sha256，再以 reviewer 审核带真实 memory 证据的 Skill 版本。",
+          "score": 1,
+          "rank": 1,
+          "priority": 20,
+          "status": "active",
+          "matched_on": [
+            "keyword:lightmem"
+          ],
+          "evidence_refs": [
+            {
+              "evidence_id": "ev-memory-1",
+              "kind": "memory",
+              "ref": "001a2a37803d4855db55414738873",
+              "title": "upgrade evidence memory",
+              "summary": "real backend memory"
+            }
+          ],
+          "evidence_summary": "real backend memory",
+          "trust": {
+            "level": "provisional"
+          },
+          "included_runes": 98,
+          "included_bytes": 170
+        },
+        {
+          "kind": "memory",
+          "id": "001a2a37803d4855db55414738873",
+          "version": "1",
+          "category": "facts",
+          "text": "EVIDENCE-DOC: 做法留痕 evidence for eval-skill-upgrade-procedure v1.1.0; verified by restart recovery + reviewer transition.",
+          "score": 0.9962049335863377,
+          "rank": 1,
+          "priority": 10,
+          "layer": "L1",
+          "memory_kind": "procedure",
+          "included_runes": 120,
+          "included_bytes": 128
+        }
+      ],
+      "usage": {
+        "max_items": 3,
+        "max_chars": 512,
+        "max_bytes": 2048,
+        "max_tokens": 0,
+        "timeout_ms": 3000,
+        "items": 2,
+        "chars": 218,
+        "bytes": 298,
+        "tokens": 0,
+        "remaining_items": 1,
+        "remaining_chars": 294,
+        "remaining_bytes": 1750,
+        "remaining_tokens": -1,
+        "tokens_counted": false
+      },
+      "truncated_items": 0,
+      "degraded": false,
+      "query": "lightmem upgrade procedure 画布 验收",
+      "memory_candidate_count": 1,
+      "skill_candidate_count": 1,
+      "skill_excluded_by_evidence": 0,
+      "skill_excluded_by_governance": 0,
+      "ranking_primitive": "memory:rrf_rank_fusion;skill:governed_rank_fusion_adapter"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/assets/recall",
+    "status": 200,
+    "elapsed_ms": 2.233,
+    "response_bytes": 1348,
+    "response": {
+      "tenant_id": "eval-tenant",
+      "query": "lightmem upgrade 画布 验收",
+      "candidates": [
+        {
+          "asset_id": "eval-skill-upgrade-procedure",
+          "version": "1.1.0",
+          "name": "lightmem upgrade verification procedure",
+          "summary": "做法：升级 lightmem 时先在 Solo + SQLite 启停一次，核对画布摘要与 ref 原文 sha256，再以 reviewer 审核带真实 memory 证据的 Skill 版本。",
+          "status": "active",
+          "score": 1,
+          "matched_on": [
+            "keyword:lightmem"
+          ],
+          "triggers": {
+            "keywords": [
+              "lightmem",
+              "upgrade",
+              "画布",
+              "验收"
+            ]
+          },
+          "boundary": {},
+          "scope": {
+            "tenant_id": "eval-tenant",
+            "owner": "eval-author",
+            "visibility": "tenant",
+            "permission": {
+              "owner": "eval-author",
+              "readers": [
+                "eval-owner",
+                "eval-reviewer"
+              ]
+            }
+          },
+          "trust": {
+            "level": "provisional"
+          },
+          "evidence": [
+            {
+              "evidence_id": "ev-memory-1",
+              "kind": "memory",
+              "ref": "001a2a37803d4855db55414738873",
+              "title": "upgrade evidence memory",
+              "summary": "real backend memory",
+              "state": "valid",
+              "state_detail": "memory source reachable",
+              "resolved_at": "2026-12-23T15:14:41.286375885Z",
+              "added_by": "eval-author",
+              "added_at": "2026-12-23T15:14:41.260244268Z"
+            }
+          ],
+          "evidence_refs": [
+            {
+              "evidence_id": "ev-memory-1",
+              "kind": "memory",
+              "ref": "001a2a37803d4855db55414738873",
+              "title": "upgrade evidence memory",
+              "summary": "real backend memory"
+            }
+          ],
+          "evidence_summary": "real backend memory"
+        }
+      ],
+      "excluded_by_evidence": 0,
+      "excluded_by_governance": 0,
+      "ranking_primitive": "rank_fusion_adapter"
+    }
+  }
+]
