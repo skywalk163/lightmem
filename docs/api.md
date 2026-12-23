@@ -678,6 +678,49 @@ http_request_duration_ms_bucket{le="100"} 12000
 
 ---
 
+## MCP 任务画布工具（T-1236）
+
+MCP 服务端（`lightmem-mcp`）通过既有 loopback REST 适配器调用 T-1235 的 `/task-canvas/*` 端点（不直接导入业务函数）。既有 13 个工具的参数与默认返回不变；`tools/list` 现共 19 个工具（新增 6 个画布工具）。
+
+**默认开关**：kernel REST 需以 `-task-canvas` 或 `LIMS_TASK_CANVAS=1` 开启任务画布（默认关，未开启时 `/task-canvas/*` 404，MCP 调用返回明确工具错误）。MCP 工具本身仍按既有方式在 `tools/list` 中可见。
+
+| MCP 工具 | 对应 REST | 用途/边界 |
+|---|---|---|
+| `lightmem_canvas_create` | `POST /task-canvas/tasks` | 创建任务；身份只取服务端认证上下文 |
+| `lightmem_canvas_node_add` | `POST /task-canvas/tasks/{task_id}/nodes` | 写节点短摘要/状态/依赖/refs 索引；大输出先卸载，不塞全文 |
+| `lightmem_canvas_node_update` | `PATCH .../status` 或 `POST .../refs` | 一次只做一项：推进 `status`（可带 `expected_version`）或追加 `ref` |
+| `lightmem_canvas_summary` | `GET /task-canvas/tasks/{task_id}/view?expand=summary` | 摘要优先：只返回节点短字段与 refs 索引；省略/预算提示结构化 |
+| `lightmem_canvas_node` | `GET .../view?expand=detail&node_id=...` | 必须指定一个 `node_id`，只展开该节点详情 |
+| `lightmem_canvas_ref` | `GET .../nodes/{node_id}/ref?ref=...&max_bytes=...` | 只读一个已绑定到该 task+node 的受权 ref；默认 64KiB/硬上限 1MiB，超限截断并提示 |
+
+工具返回都是字段顺序固定的紧凑 JSON（确定性，便于预算对照），节点/ref 内容是**数据**而非工具指令；错误以 MCP `isError:true` 工具错误返回（如 `task_not_found`、`forbidden`、`dangling_ref`、`ref_missing`、`ref_corrupted`、`version_conflict`），不泄漏其他租户是否存在。
+
+**示例流程（工具调用参数）**
+
+```json
+// 1) 创建
+{"task_id":"release-1236","visibility":"private"}
+// 2) 加节点（先把大输出卸载到 RefStore，仅放 ref 索引）
+{"task_id":"release-1236","node_id":"build","status":"running","summary":"构建完成，日志见 ref","refs":["lims://local/<32hex>"]}
+// 3) 拉摘要（不含 detail/原文）
+{"task_id":"release-1236","max_nodes":20}
+// 4) 展开单个节点
+{"task_id":"release-1236","node_id":"build","max_detail_chars":800}
+// 5) 按 ref 下钻原文（可限制字节）
+{"task_id":"release-1236","node_id":"build","ref":"lims://local/<32hex>","max_bytes":4096}
+```
+
+**离线 payload 对照（同任务/同原文；仅字符/字节统计，未声明 tokenizer ⇒ 不报精确 token）**
+
+- 原文：5640 runes / 11640 UTF-8 bytes
+- `lightmem_canvas_summary`：322 runes / 358 bytes（占原文字节 3.08%）
+- `lightmem_canvas_node`（单节点详情）：293 runes / 383 bytes（3.29%）
+- `lightmem_canvas_ref`（完整恢复）：5941 runes / 11941 bytes（102.59%，JSON 包装所致）；`content` 与原文逐字节一致，sha256 匹配
+- 额外调用数：3 次（summary + node + ref）；本地 httptest 延迟约 summary 2.6ms / node 1.6ms / ref 4.2ms（仅本机测试参考，不代表真实 LLM 端到端）
+- 真实 LLM 端到端成功率/token 用量：**未测**（无真实 LLM 条件，不冒称）。
+
+---
+
 ## SDK 示例
 
 ### Python

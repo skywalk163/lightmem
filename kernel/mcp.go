@@ -10,8 +10,9 @@
 //   - 错误码遵循 JSON-RPC：-32700 parse / -32601 method not found / -32602 invalid params；
 //   - 工具业务错误用 isError:true 的 tool result（不走协议层错误）；
 //   - 工具实现一律走 loopback HTTP 调 REST（§3.2 端点），不直接 import C 线新函数（解耦约定）；
-//   - 13 个工具：7 既有（save/recall/search/update/feedback/forget/health）+
-//     6 工作流（goal_create/goal_progress/goal_state/plan_list/step_add/summary_add）。
+//   - 19 个工具：7 既有（save/recall/search/update/feedback/forget/health）+
+//     6 工作流（goal_create/goal_progress/goal_state/plan_list/step_add/summary_add）+
+//     6 任务画布（canvas_create/canvas_node_add/canvas_node_update/canvas_summary/canvas_node/canvas_ref；T-1236）。
 package kernel
 
 import (
@@ -304,6 +305,13 @@ func (s *MCPServer) registerTools(rc *mcpRESTClient) {
 		{meta: toolPlanListMeta(), handle: handlerPlanList(rc)},
 		{meta: toolStepAddMeta(), handle: handlerStepAdd(rc)},
 		{meta: toolSummaryAddMeta(), handle: handlerSummaryAdd(rc)},
+		// T-1236：任务画布工具（摘要优先 → 指定节点展开 → 按 ref 下钻）
+		{meta: toolCanvasCreateMeta(), handle: handlerCanvasCreate(rc)},
+		{meta: toolCanvasNodeAddMeta(), handle: handlerCanvasNodeAdd(rc)},
+		{meta: toolCanvasNodeUpdateMeta(), handle: handlerCanvasNodeUpdate(rc)},
+		{meta: toolCanvasSummaryMeta(), handle: handlerCanvasSummary(rc)},
+		{meta: toolCanvasNodeMeta(), handle: handlerCanvasNode(rc)},
+		{meta: toolCanvasRefMeta(), handle: handlerCanvasRef(rc)},
 	}
 }
 

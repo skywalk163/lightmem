@@ -105,14 +105,14 @@ func TestMCPInitializeEchoesModernVersion(t *testing.T) {
 	}
 }
 
-// 3. tools/list 返回 13 个工具且 schema 完整
+// 3. tools/list 返回 19 个工具（13 既有 + 6 画布）且 schema 完整
 func TestMCPToolsListCountAndSchema(t *testing.T) {
 	s, _ := newTestMCP(t)
 	resp := s.call(t, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 	result := resp["result"].(map[string]any)
 	tools := result["tools"].([]any)
-	if len(tools) != 13 {
-		t.Fatalf("want 13 tools, got %d", len(tools))
+	if len(tools) != 19 {
+		t.Fatalf("want 19 tools, got %d", len(tools))
 	}
 	names := map[string]bool{}
 	for _, item := range tools {
@@ -130,7 +130,9 @@ func TestMCPToolsListCountAndSchema(t *testing.T) {
 	for _, want := range []string{"lightmem_save", "lightmem_recall", "lightmem_search",
 		"lightmem_update", "lightmem_feedback", "lightmem_forget", "lightmem_health",
 		"lightmem_goal_create", "lightmem_goal_progress", "lightmem_goal_state",
-		"lightmem_plan_list", "lightmem_step_add", "lightmem_summary_add"} {
+		"lightmem_plan_list", "lightmem_step_add", "lightmem_summary_add",
+		"lightmem_canvas_create", "lightmem_canvas_node_add", "lightmem_canvas_node_update",
+		"lightmem_canvas_summary", "lightmem_canvas_node", "lightmem_canvas_ref"} {
 		if !names[want] {
 			t.Fatalf("missing tool %s", want)
 		}

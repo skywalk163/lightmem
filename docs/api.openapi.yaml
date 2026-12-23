@@ -2044,3 +2044,24 @@ components:
         before:
           type: string
           format: date-time
+
+x-mcp-canvas-tools:
+  default_enabled: false
+  server_switch: "-task-canvas | LIMS_TASK_CANVAS=1"
+  description: |
+    MCP 服务端（lightmem-mcp）通过既有 loopback REST 适配器调用下列 /task-canvas/* 端点。
+    既有 13 个 MCP 工具参数与默认返回不变；tools/list 共 19 个工具（+6 画布工具）。
+    未开启 kernel 任务画布时 /task-canvas/* 返回 404，MCP 调用以 isError:true 工具错误返回。
+  tools:
+    - name: lightmem_canvas_create
+      rest: "POST /task-canvas/tasks"
+    - name: lightmem_canvas_node_add
+      rest: "POST /task-canvas/tasks/{task_id}/nodes"
+    - name: lightmem_canvas_node_update
+      rest: "PATCH /task-canvas/tasks/{task_id}/nodes/{node_id}/status | POST /task-canvas/tasks/{task_id}/nodes/{node_id}/refs"
+    - name: lightmem_canvas_summary
+      rest: "GET /task-canvas/tasks/{task_id}/view?expand=summary"
+    - name: lightmem_canvas_node
+      rest: "GET /task-canvas/tasks/{task_id}/view?expand=detail&node_id={node_id}"
+    - name: lightmem_canvas_ref
+      rest: "GET /task-canvas/tasks/{task_id}/nodes/{node_id}/ref?ref={ref}&max_bytes={n}"

@@ -36,6 +36,8 @@ sh integrations/quickstart/install.sh      # 一条命令：起服务 + 签 toke
 > - 完整档位能力矩阵见 [`docs/档位能力矩阵.md`](docs/档位能力矩阵.md)。
 > - **哪些由本套件负责、哪些由部署方负责**（守护、备份、主备、负载均衡）见 [`docs/核心与外围边界_v1.0.md`](docs/核心与外围边界_v1.0.md)。
 
+- **可选任务画布（T-1235/T-1236，默认关）**：`-task-canvas` 或 `LIMS_TASK_CANVAS=1` 开启持久任务画布（复用现有 SQLite additive 表 + RefStore 原文）；MCP 新增 6 个 `lightmem_canvas_*` 工具（摘要优先 → 指定节点展开 → 按 ref 下钻），既有 13 个工具的参数与默认返回不变。详见 [`docs/task-canvas.md`](docs/task-canvas.md) 与 [`AGENTS.md`](AGENTS.md)。
+
 ---
 
 ## 🚀 快速开始
@@ -130,7 +132,7 @@ curl "http://localhost:8080/search?q=客户A偏好&tenant_id=t1&viewer=u1"
 | 文档 | 路径 | 说明 |
 |---|---|---|
 | **接入手册（新用户首选）** | `GETTING_STARTED.md` | 5 分钟上手：一键部署 → 接 AI → 使用与排障（含宣传） |
-| **AI Agent 入口** | `AGENTS.md` | 给 AI 看：13 个工具清单、各家配置事实、开发红线 |
+| **AI Agent 入口** | `AGENTS.md` | 给 AI 看：19 个工具清单（既有 13 + 任务画布 6）、各家配置事实、开发红线 |
 | **一键部署** | `integrations/quickstart/install.sh` | 起服务 + 签 token + 生成接入包（零外部依赖） |
 | **token 签发** | `integrations/agent-onboarding/issue_token.py` | 为每个 AI 签发独立 token（防冒充） |
 | **配置生成** | `integrations/agent-onboarding/gen_configs.py` | 生成 8 家可直接粘贴的 MCP 配置片段 |
