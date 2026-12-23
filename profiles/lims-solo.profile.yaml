@@ -112,6 +112,10 @@ features:
   goal_memory: true
   # 外部连接器（§3.12）：个人场景可选
   external_connectors: false
+  # 可选持久任务画布（T-1235）：默认关；显式启用用启动参数 -task-canvas 或 env LIMS_TASK_CANVAS=1。
+  # 元数据复用 storage.sqlite.path 上的 additive task_canvas_* 新表（不新建 DB/不改旧表）；
+  # 工具原文走 storage.archive.path 的 RefStore。profile 字段声明为后续接线预留：
+  # task_canvas: false
 
 # ---------- 扩容参数 ----------
 # Solo 无扩容，预留字段便于后续升档

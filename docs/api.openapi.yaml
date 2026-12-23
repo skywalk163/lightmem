@@ -739,10 +739,527 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+
+  # ========== 可选任务画布（T-1235；默认关：-task-canvas / LIMS_TASK_CANVAS=1） ==========
+
+  /task-canvas/tasks:
+    post:
+      summary: 创建任务画布
+      description: |
+        需要 Bearer 认证。tenant_id / owner_id 只取自认证身份，请求体中的同名字段会被忽略。
+        默认关闭；启用方式与存储路径见 docs/task-canvas.md。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskCanvasCreateTaskRequest'
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task:
+                    $ref: '#/components/schemas/TaskCanvasTask'
+        '400':
+          description: 参数错误（invalid_*）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '409':
+          description: 同租户内 task_id 已存在（task_exists）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+
+  /task-canvas/tasks/{task_id}:
+    parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: 读取任务元数据
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 任务元数据
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task:
+                    $ref: '#/components/schemas/TaskCanvasTask'
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '404':
+          description: 不存在/跨租户/private 非 owner（task_not_found）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+    delete:
+      summary: 删除任务（级联节点与 ref 授权，按引用计数清理原文）
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 已删除
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: boolean
+                  result:
+                    $ref: '#/components/schemas/TaskCanvasDeleteResult'
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '403':
+          description: 同租户非 owner（forbidden）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '404':
+          description: 任务不存在（task_not_found）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+
+  /task-canvas/tasks/{task_id}/view:
+    parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: 有界摘要视图或单节点详情视图
+      description: |
+        expand=summary（默认）只输出节点级短字段与 refs 索引；不返回 detail 或 ref 原文。
+        expand=detail 必须且只能指定一个 node_id。预算不足/截断原因在 truncation_reasons 中返回。
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: expand
+          in: query
+          schema:
+            type: string
+            enum: [summary, detail]
+            default: summary
+        - name: node_id
+          in: query
+          description: expand=detail 时必填
+          schema:
+            type: string
+        - name: max_nodes
+          in: query
+          schema:
+            type: integer
+        - name: max_summary_chars
+          in: query
+          schema:
+            type: integer
+        - name: max_refs_per_node
+          in: query
+          schema:
+            type: integer
+        - name: max_detail_chars
+          in: query
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 有界视图
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasViewResult'
+        '400':
+          description: 展开参数/节点缺失错误（invalid_expand_mode/detail_node_required）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '404':
+          description: 任务/节点不存在（task_not_found/node_not_found）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+
+  /task-canvas/tasks/{task_id}/nodes:
+    parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: 添加画布节点（短摘要、状态、可选 refs 与依赖）
+      description: |
+        服务端校验 DAG（重复、未知父/依赖、自引用、非法状态/环）与 ref 存在性；
+        悬空 ref 以 dangling_ref 拒绝。节点 scope 由服务端从任务派生，忽略 body 伪造。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskCanvasAddNodeRequest'
+      responses:
+        '201':
+          description: 已添加
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task_id:
+                    type: string
+                  node:
+                    $ref: '#/components/schemas/TaskCanvasNode'
+        '400':
+          description: 参数错误（invalid_*）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '403':
+          description: 同租户非 owner（forbidden）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '404':
+          description: 任务不存在（task_not_found）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '409':
+          description: DAG/ref 校验失败（duplicate_node/unknown_parent/unknown_dependency/self_reference/cycle_detected/dangling_ref）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+
+  /task-canvas/tasks/{task_id}/nodes/{node_id}:
+    parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: node_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: 读取单节点详情（expand=detail 的便捷入口）
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 单节点详情视图（refs 仅索引，不含原文）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasViewResult'
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '404':
+          description: 任务/节点不存在（task_not_found/node_not_found）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+
+  /task-canvas/tasks/{task_id}/nodes/{node_id}/status:
+    parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: node_id
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      summary: 更新节点状态（可选 expected_version 乐观并发）
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskCanvasUpdateStatusRequest'
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task_id:
+                    type: string
+                  node:
+                    $ref: '#/components/schemas/TaskCanvasNode'
+        '400':
+          description: 参数错误（invalid_status）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '403':
+          description: 同租户非 owner（forbidden）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '404':
+          description: 任务/节点不存在（task_not_found/node_not_found）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '409':
+          description: 版本冲突（version_conflict）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+
+  /task-canvas/tasks/{task_id}/nodes/{node_id}/refs:
+    parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: node_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: 给节点追加受权 ref（幂等）
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskCanvasAppendRefRequest'
+      responses:
+        '200':
+          description: 已追加（或幂等返回当前节点）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task_id:
+                    type: string
+                  node:
+                    $ref: '#/components/schemas/TaskCanvasNode'
+        '400':
+          description: ref 格式非法（invalid_ref）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '403':
+          description: 同租户非 owner（forbidden）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '404':
+          description: 任务/节点不存在（task_not_found/node_not_found）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '409':
+          description: 悬空 ref（dangling_ref）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+
+  /task-canvas/tasks/{task_id}/nodes/{node_id}/ref:
+    parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: node_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: 沿节点受权 ref 读取原文（有大小上限，可截断）
+      description: |
+        ref 必须已绑定到该 task+node；原文默认上限 64 KiB、硬上限 1 MiB。
+        缺失/损坏分别返回 ref_missing / ref_corrupted，不返回空串冒充原文。
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: ref
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^lims://local/[0-9a-f]{32}$'
+        - name: max_bytes
+          in: query
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 原文本体（可能截断）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasRefContent'
+        '400':
+          description: ref 非法（invalid_ref）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '404':
+          description: 任务/节点不存在、ref 未授权（ref_not_found）或原文缺失（ref_missing）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '409':
+          description: 原文损坏（ref_corrupted）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '503':
+          description: RefStore 未配置（ref_store_unavailable）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+
+  /task-canvas/cleanup:
+    post:
+      summary: 显式清理当前 actor 已到期任务
+      description: 只清理认证 actor 自己 tenant+owner 下 expires_at <= before/now 的任务，走删除级联与 ref 引用计数。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskCanvasCleanupRequest'
+      responses:
+        '200':
+          description: 清理结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasCleanupResult'
+        '400':
+          description: 时间参数非法（invalid_cleanup_time）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskCanvasError'
+
 # ---------------------------------------------------------------------------
 # 组件
 # ---------------------------------------------------------------------------
 components:
+
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
 
   schemas:
     # ----- 通用 -----
@@ -1241,3 +1758,289 @@ components:
             $ref: '#/components/schemas/AuditEntry'
         audit_count:
           type: integer
+
+    # ----- 可选任务画布（T-1235） -----
+
+    TaskCanvasScope:
+      type: object
+      properties:
+        tenant_id:
+          type: string
+        user_id:
+          type: string
+        agent_id:
+          type: string
+        project_id:
+          type: string
+        visibility:
+          type: string
+          enum: [private, shared_user, tenant, cross_tenant, public]
+
+    TaskCanvasTask:
+      type: object
+      required: [task_id, tenant_id, owner_id, visibility, scope, version, created_at, updated_at]
+      properties:
+        task_id:
+          type: string
+        tenant_id:
+          type: string
+        owner_id:
+          type: string
+        visibility:
+          type: string
+        scope:
+          $ref: '#/components/schemas/TaskCanvasScope'
+        version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+
+    TaskCanvasNode:
+      type: object
+      properties:
+        task_id:
+          type: string
+        node_id:
+          type: string
+        parent_id:
+          type: string
+        depends_on:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          enum: [pending, running, blocked, done, failed, cancelled]
+        summary:
+          type: string
+        detail:
+          type: string
+        refs:
+          type: array
+          items:
+            type: string
+        scope:
+          $ref: '#/components/schemas/TaskCanvasScope'
+        version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    TaskCanvasNodeSummary:
+      type: object
+      properties:
+        node_id:
+          type: string
+        status:
+          type: string
+        summary:
+          type: string
+        summary_truncated:
+          type: boolean
+        parent_id:
+          type: string
+        depends_on:
+          type: array
+          items:
+            type: string
+        ref_count:
+          type: integer
+        refs:
+          type: array
+          items:
+            type: string
+        refs_truncated:
+          type: boolean
+        version:
+          type: integer
+        scope:
+          $ref: '#/components/schemas/TaskCanvasScope'
+
+    TaskCanvasNodeDetail:
+      allOf:
+        - $ref: '#/components/schemas/TaskCanvasNodeSummary'
+        - type: object
+          properties:
+            detail:
+              type: string
+            detail_truncated:
+              type: boolean
+
+    TaskCanvasView:
+      type: object
+      properties:
+        task_id:
+          type: string
+        expand:
+          type: string
+          enum: [summary, detail]
+        scope:
+          $ref: '#/components/schemas/TaskCanvasScope'
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskCanvasNodeSummary'
+        detail:
+          $ref: '#/components/schemas/TaskCanvasNodeDetail'
+        total_nodes:
+          type: integer
+        omitted_nodes:
+          type: integer
+        truncated:
+          type: boolean
+        truncation_reasons:
+          type: array
+          items:
+            type: string
+
+    TaskCanvasViewResult:
+      type: object
+      properties:
+        task:
+          $ref: '#/components/schemas/TaskCanvasTask'
+        view:
+          $ref: '#/components/schemas/TaskCanvasView'
+
+    TaskCanvasRefContent:
+      type: object
+      properties:
+        task_id:
+          type: string
+        node_id:
+          type: string
+        ref:
+          type: string
+        content:
+          type: string
+        bytes:
+          type: integer
+        total_bytes:
+          type: integer
+        truncated:
+          type: boolean
+        max_bytes:
+          type: integer
+
+    TaskCanvasDeleteResult:
+      type: object
+      properties:
+        task_id:
+          type: string
+        deleted_nodes:
+          type: integer
+        deleted_ref_rows:
+          type: integer
+        deleted_refs:
+          type: integer
+        kept_shared_refs:
+          type: integer
+
+    TaskCanvasCleanupResult:
+      type: object
+      properties:
+        deleted_tasks:
+          type: array
+          items:
+            type: string
+        deleted_nodes:
+          type: integer
+        deleted_refs:
+          type: integer
+        kept_shared_refs:
+          type: integer
+
+    TaskCanvasError:
+      type: object
+      required: [code, error]
+      properties:
+        code:
+          type: string
+        error:
+          type: string
+        message:
+          type: string
+
+    TaskCanvasCreateTaskRequest:
+      type: object
+      required: [task_id]
+      properties:
+        task_id:
+          type: string
+        visibility:
+          type: string
+          enum: [private, shared_user, tenant, cross_tenant, public]
+          default: private
+        expires_at:
+          type: string
+          format: date-time
+        tenant_id:
+          type: string
+          description: 被忽略；身份只取自认证上下文。
+        user_id:
+          type: string
+          description: 被忽略；身份只取自认证上下文。
+
+    TaskCanvasAddNodeRequest:
+      type: object
+      required: [node_id, summary]
+      properties:
+        node_id:
+          type: string
+        parent_id:
+          type: string
+        depends_on:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          enum: [pending, running, blocked, done, failed, cancelled]
+          default: pending
+        summary:
+          type: string
+          description: 节点短摘要（不是原文）。
+        detail:
+          type: string
+          description: 单节点详情；只在 detail 视图返回。
+        refs:
+          type: array
+          items:
+            type: string
+            pattern: '^lims://local/[0-9a-f]{32}$'
+
+    TaskCanvasUpdateStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [pending, running, blocked, done, failed, cancelled]
+        expected_version:
+          type: integer
+          minimum: 0
+
+    TaskCanvasAppendRefRequest:
+      type: object
+      required: [ref]
+      properties:
+        ref:
+          type: string
+          pattern: '^lims://local/[0-9a-f]{32}$'
+
+    TaskCanvasCleanupRequest:
+      type: object
+      properties:
+        before:
+          type: string
+          format: date-time

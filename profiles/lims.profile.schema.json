@@ -813,6 +813,11 @@
         "cross_node_rank_merge": {
           "type": "boolean",
           "default": false
+        },
+        "task_canvas": {
+          "type": "boolean",
+          "default": false,
+          "description": "可选持久任务画布（T-1235）。默认关；当前版本显式启用入口为启动参数 -task-canvas 或环境变量 LIMS_TASK_CANVAS=1（profile 声明为后续接线预留）。复用现有 SQLite 连接串上的 additive task_canvas_* 新表，原文走 storage.archive.path。"
         }
       }
     },

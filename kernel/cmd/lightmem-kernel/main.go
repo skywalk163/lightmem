@@ -67,6 +67,9 @@ func main() {
 	// 内网隔离环境确有需要时显式加此参数，把「裸奔」变成一个必须写出名字的动作。
 	allowInsecureOpen := flag.Bool("allow-insecure-open", false,
 		"允许在非回环地址且无 token 的情况下启动（危险：记忆库将对本机以外完全开放）")
+	// T-1235：可选持久任务画布，默认关（显式 -task-canvas 或 LIMS_TASK_CANVAS=1 才装配）。
+	// 使用现有 SQLite *sql.DB 的 additive 新表；不新建 DB 文件，不改旧表。
+	taskCanvasOn := flag.Bool("task-canvas", false, "enable optional persistent task canvas (default false; sqlite backend; refs use storage.archive.path)")
 	flag.Parse()
 
 	// 1) 装配 profile
@@ -229,6 +232,27 @@ func main() {
 	if os.Getenv("LIMS_LIFECYCLE_INTERVAL") != "" || os.Getenv("LIMS_ADMIN_LIFECYCLE") == "1" {
 		kernel.EnableLifecycleRoutes(srv) // C 线：/admin/lifecycle/run
 		log.Printf("[boot] R24-C lifecycle admin endpoint enabled")
+	}
+	// 5e) T-1235：可选持久任务画布（默认关 → routeHooks 为空、行为零回归）。
+	// 开启后复用既有 SQLite *sql.DB 上的 additive task_canvas_* 新表；
+	// 原文走 storage.archive.path 的 LocalRefStore（未配置时仅元数据可用）。
+	if *taskCanvasOn || os.Getenv("LIMS_TASK_CANVAS") == "1" {
+		var refStore kernel.RefStore
+		if p.Storage != nil && p.Storage.Archive != nil && p.Storage.Archive.Path != "" {
+			rs, rsErr := kernel.NewLocalRefStore(p.Storage.Archive)
+			if rsErr != nil {
+				_ = backend.Close()
+				log.Fatalf("[boot] task canvas refstore: %v", rsErr)
+			}
+			refStore = rs
+		}
+		svc, tcErr := kernel.NewTaskCanvasService(context.Background(), backend, refStore, kernel.TaskCanvasOptions{})
+		if tcErr != nil {
+			_ = backend.Close()
+			log.Fatalf("[boot] task canvas: %v", tcErr)
+		}
+		kernel.EnableTaskCanvas(svc)
+		log.Printf("[boot] task canvas enabled (backend=%s, ref_store_configured=%v)", backend.Name(), refStore != nil)
 	}
 
 	// R29-T0 S0 接缝：启动自检（E 线硬化；默认关，需 -data-dir 才执行）。
