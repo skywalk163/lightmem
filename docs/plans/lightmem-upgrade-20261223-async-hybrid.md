@@ -1,6 +1,6 @@
 # lightmem P4 条件试点评估：异步提炼 / 混合检索（T-1241）
 
-- 系列：`lightmem-async-hybrid-probe`（独立系列，P3，**不纳入** `lightmem-upgrade-20261223` 主线门禁）
+- 系列：`lightmem-async-hybrid-probe`（独立系列，P3，**不纳入** `lightmem-upgrade-20261223` 主线门禁；2026-12-24 已合入并查收，判决仍为 `defer`）
 - 状态：**评估 / 探索，尚未实现**任何异步提炼插件、常驻 worker 或外部/独立混合检索索引
 - 判决：**`defer`（暂缓）** —— 准入证据未满足；前置证据未达到准入条件时，`defer` 是合格交付
 - 零默认变更：未改 `kernel/`、未改 `go.mod/go.sum`、未改任何 profile / 部署 / 凭据；未新增第三方 Go 或 Python 运行依赖；无外部服务、无常驻 worker

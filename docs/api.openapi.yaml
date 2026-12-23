@@ -5,9 +5,9 @@ info:
   description: |
     光明记忆（LightMem, LIMS）RESTful HTTP API。
 
-    覆盖记忆的**创建、检索、召回、更新、删除**全生命周期，以及 **GDPR 合规**端点。
+    覆盖记忆的**创建、检索、召回、更新、删除**全生命周期，以及 **GDPR 合规**、可选任务画布、Skill 资产/治理和硬预算/Loadout 端点。T-1241 仅评估，不提供异步或外部索引端点。
 
-    本文档与 `kernel/router.go` 路由表逐位对齐，不臆造端点。
+    既有核心路由与 `kernel/router.go` 对齐；任务画布、Skill/资产治理、硬预算/Loadout 路由由显式开关或 Enable 函数装配，默认关闭。OpenAPI 只记录实际实现的契约，完整启用与后端边界见 docs/api.md 及 docs/plans/lightmem-upgrade-20261223.md。
 
     对应章节：§4.4（API 骨架）、§3.1/§3.4（召回与融合）、§7.3/§7.4/§7.5（GDPR 合规）。
   version: 0.2.0
@@ -1255,7 +1255,7 @@ paths:
   /skills:
     post:
       summary: 创建 Skill 资产版本
-      description: 需显式启用 EnableSkillRoutes；默认生命周期状态为 draft。请求体为 SkillAsset，未知字段拒绝。
+      description: 需显式启用 EnableSkillRoutes（lightmem-kernel 由 -loadout-budget 或 LIMS_LOADOUT_BUDGET=1 装配）；默认生命周期状态为 draft。请求体为 SkillAsset，未知字段拒绝；草稿发布不等于治理审核通过。
       requestBody:
         required: true
         content:
@@ -1502,7 +1502,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
-  # ========== T-1238 Skill 资产治理 / 目录 / 证据 / 审计（需显式 EnableAssetGovernanceRoutes） ==========
+  # ========== T-1238 Skill 资产治理 / 目录 / 证据 / 审计（需显式 EnableAssetGovernanceRoutes；内核由 -loadout-budget / LIMS_LOADOUT_BUDGET=1 装配） ==========
 
   /assets:
     post:
@@ -1862,7 +1862,7 @@ paths:
     post:
       summary: 硬预算召回与 Loadout 装配（需 -loadout-budget 或 LIMS_LOADOUT_BUDGET=1）
       description: |
-        默认关闭；未启用时 404。所有租户/可见性/active/证据/权限过滤先于排序与预算执行。
+        默认关闭；未启用时 404。lightmem-kernel 启动装配当前未注入真实 TokenCounter（nil），max_tokens 需嵌入方调用 BudgetRecallService.SetTokenCounter 注入。所有租户/可见性/active/证据/权限过滤先于排序与预算执行。
         预算只统计将注入的正文字段 Text；max_chars 为 UTF-8 rune 数，max_bytes 为 UTF-8 字节数；
         max_tokens 需要服务端注入真实 TokenCounter 适配器，否则返回 422 tokenizer_unavailable。
         超时保留已完成且已授权的条目并返回 degraded/timed_out 与降级原因。
@@ -3341,7 +3341,7 @@ x-mcp-canvas-tools:
   server_switch: "-task-canvas | LIMS_TASK_CANVAS=1"
   description: |
     MCP 服务端（lightmem-mcp）通过既有 loopback REST 适配器调用下列 /task-canvas/* 端点。
-    既有 13 个 MCP 工具参数与默认返回不变；tools/list 共 19 个工具（+6 画布工具）。
+    既有 13 个工具的默认调用行为不变；lightmem_recall 仅新增可选预算/Loadout 参数，显式传新参数才走预算入口；tools/list 共 19 个工具（+6 画布工具）。
     未开启 kernel 任务画布时 /task-canvas/* 返回 404，MCP 调用以 isError:true 工具错误返回。
   tools:
     - name: lightmem_canvas_create

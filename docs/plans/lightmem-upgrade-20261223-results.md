@@ -1,6 +1,6 @@
 # lightmem 升级验收报告（T-1240）
 
-- 系列：`lightmem-upgrade-20261223`（本卡 `series_role: verify`）
+- 系列：`lightmem-upgrade-20261223`（本卡 `series_role: verify`；2026-12-24 查收：T-1233～T-1240 done，独立 T-1241 done/`defer`；[查收与运维边界](lightmem-upgrade-20261223.md#lightmem-upgrade-acceptance)）
 - 结论：**GO**（9 项硬性不变量全部通过 + 相对全文基线有可重复的正向压缩收益）
 - 环境：FreeBSD 15.1-RELEASE-p1 / Go 1.25.14 / Python 3.12.13
 - 基线 commit：`0c760f8782e0a1193c00f583761a268948f48036`（T-1239 合入后的 main）

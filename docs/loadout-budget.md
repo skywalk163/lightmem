@@ -7,7 +7,7 @@
 - 新能力默认**关闭**：kernel 需要 `-loadout-budget` 或环境变量 `LIMS_LOADOUT_BUDGET=1` 才注册下列路由；未开启时 `routeHooks` 不变。
 - 开启后会一起注册 T-1237 `/skills*`、T-1238 `/assets*`、T-1239 `/loadouts*` 与 `POST /tools/memory/recall/budget`。
 - 旧端点 `POST /tools/memory/recall`、`GET /search` 的路由、参数、默认输出零改动；旧入口不读取新预算参数，也不返回新装配字段。
-- MCP 仍是 T-1236 风格的薄适配：`lightmem_recall` 默认参数/返回不变；只有显式传 `max_items/max_chars/max_bytes/max_tokens/timeout_ms/loadout_id/task/team_id` 等新参数时才调用 `POST /tools/memory/recall/budget`。未开启路由时新参数返回明确工具错误（不会静默退回旧入口）。
+- MCP 仍是 T-1236 风格的薄适配：`lightmem_recall` 的原有参数与默认调用行为不变；工具 schema 新增可选参数，只有显式传 `max_items/max_chars/max_bytes/max_tokens/timeout_ms/loadout_id/loadout_version/task/team_id` 等新参数时才调用 `POST /tools/memory/recall/budget`。未开启路由时新参数返回明确工具错误（不会静默退回旧入口）。
 
 ## 2. 预算语义（`kernel/recall_budget.go`）
 
@@ -31,6 +31,8 @@
 - 超时/取消：保留已经完整装好的已授权条目，标记 `timed_out`（DeadlineExceeded）或 `canceled` 降级原因，不把部分结果冒充完整成功；空结果始终为非 nil 空数组。
 
 ### 2.1 TokenCounter 适配器契约
+
+**部署状态：** `lightmem-kernel` 的当前装配传入 `nil` counter，尚未内置/注入生产 tokenizer。因此 `max_tokens` 会明确失败；`max_items/max_chars/max_bytes` 可独立使用，真实 token 计数需部署方在嵌入代码中通过 `BudgetRecallService.SetTokenCounter` 注入适配器。
 
 ```go
 type TokenCounter interface {
@@ -106,3 +108,4 @@ Loadout 是轻量、版本化、不可变的策略配置（新表 `loadout_confi
 - 未新增第三方依赖/外部模型/代理进程；不改旧存储迁移；不重做 BM25/RRF/向量索引；不引入异步提炼 worker。
 - 字符/字节预算仍是硬限制；没有注入真实 tokenizer 时不能宣称精确 token 预算。
 - 默认关闭时旧协议完全不变；开启后新路由显式暴露，旧 `/tools/memory/recall` 与 `/search` 仍保持默认输出/参数不变。
+- 本系列 T-1233～T-1240 已完成并合入，T-1241 独立评估 `defer`；没有新增异步提炼 worker、外部索引或在线模型依赖。默认启动仍为 Solo 单进程 + SQLite，运维与测试边界见 [验收报告](plans/lightmem-upgrade-20261223-results.md)。

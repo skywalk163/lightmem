@@ -37,6 +37,18 @@
 
 **而且它很轻**：个人档用 SQLite，**零外部依赖**，不需要装 PostgreSQL、不需要 Docker。
 
+### 2026-12-23 之后，有哪些可选新能力？
+
+这些能力已随轻量升级系列合入，但**默认关闭**；不开启时继续按本指南原来的方式使用。Solo 仍是单进程 + SQLite 文件，不需要额外服务。
+
+| 想解决的问题 | 可选能力与入口 | 首次使用 / 限制 |
+|---|---|---|
+| 长任务工具输出太多、换会话丢进度 | `-task-canvas` 或 `LIMS_TASK_CANVAS=1`；Agent 用 `lightmem_canvas_*` | 先卸载原文到 RefStore，节点只留短摘要/ref；先拉 summary，再按 node_id 展开、按 ref 取原文。需配置 `storage.archive.path` 才能读写原文，元数据仍走现有 SQLite 数据库。 |
+| 把跑通的排障/SOP 做成可复用做法 | 与治理共用一个开关：`-loadout-budget` 或 `LIMS_LOADOUT_BUDGET=1` | 用 `/assets` 建草稿，提供真实证据并由独立审核者走 `reviewed → active`；普通 `/skills` 发布不等于通过治理审核。 |
+| 控制注入条数/长度，按角色或任务装配 | 同一开关启用 `/loadouts*` 与 `POST /tools/memory/recall/budget`；MCP `lightmem_recall` 显式传预算参数 | `max_chars` 限制字符（rune）、`max_bytes` 限制 UTF-8 字节；`max_tokens` 需真实 tokenizer 适配器，当前内核启动路径未注入时明确报错。 |
+
+这些开关只改变相应可选路由的装配，不修改现有 quickstart 的默认行为，也不会自动修改生产部署。评估报告说明当前收益仅实测到字节/恢复层面；T-1241 的异步提炼/混合检索结论为暂缓。详见 [升级计划与文档入口](README.md#lightmem-upgrade)。
+
 ---
 
 ## 二、开始：一条命令
@@ -248,7 +260,7 @@ Linux（systemd / logrotate）：日志轮转配置路径 `/etc/logrotate.d/ligh
 3. `sudo service lightmem status` —— 应换了一个新 pid（**自愈成功**）；`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18443/healthz` 应为 200。
 4. 模拟不可自愈故障：临时改 `lightmem_listen=":99999"` → `service lightmem restart` 必失败；约 24 次重启后 daemon 自行退出、服务稳定 NOT running（**有界、不刷屏**）；改回 `:18443` 再 `service lightmem start` 即恢复。
 
-> 说明：family 档默认走 pgvector 持久化；solo/SQLite 档当前是内存骨架，重启即丢数据，不可用于真实记忆（详见历史问题记录）。
+> 说明：Solo 档的 SQLite 现为真实文件持久化后端；可用 `storage.sqlite.path` 指定文件，并用同一文件验证重启恢复。若把 SQLite 路径留空/使用 `:memory:` 或测试用内存后端，仍不会跨进程持久化。Family 档为 PostgreSQL + pgvector。任务画布的可选新表复用该 SQLite 文件，原文需配置 `storage.archive.path`。
 
 ---
 
@@ -264,8 +276,7 @@ Linux（systemd / logrotate）：日志轮转配置路径 `/etc/logrotate.d/ligh
 sh integrations/quickstart/install.sh --profile family   # 切到 family
 ```
 
-> 向量能力：solo 档的向量检索暂降级为文本（调度层自动兜底，不影响使用）。
-> 需要语义向量检索请上 family 档。
+> 向量能力：Solo 已支持纯 Go 余弦的本地向量检索（BLOB 存储，无需外部向量库）；规模较大时性能会退化，此时可走文本检索或升 Family 档。pgvector HNSW 属 Family 档，本轮新画布/治理的启动实测仍以 SQLite Solo 为主。
 
 ---
 

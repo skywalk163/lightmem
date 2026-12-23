@@ -1,8 +1,9 @@
 # LightMem API 文档
 
-> 版本：v0.2.1 ｜ 更新日期：2026-10-17 ｜ 对应 kernel 版本：R19-A 收口态
-> 本文档与 `kernel/router.go` 路由表逐位对齐，不臆造端点。
+> 版本：v0.2.1 + 轻量升级系列 ｜ 更新日期：2026-12-24 ｜ 原有核心端点对应 R19-A；新增内容为 T-1233～T-1241 合入后的适配。
+> 原有路由与 `kernel/router.go` 的既有路由表对齐；新增端点由显式启用函数追加，OpenAPI 与本文只列实际实现。`lightmem-kernel` 通过开关装配，未启用时对应新路径不注册（404）。
 > R19-A 变更：`GET /search` 参数口径统一（`q` 权威、`text` 兼容别名、空查询 400、无命中 `[]`）。
+> 2026-12-24 适配：补齐任务画布、Skill/资产治理、预算召回路由索引与 `lightmem_recall` 的可选参数；保留旧接口默认语义。
 
 ## 目录
 
@@ -10,6 +11,10 @@
 - [认证与权限模型](#认证与权限模型)
 - [端点总表](#端点总表)
 - [详细端点说明](#详细端点说明)
+- [可选任务画布 REST](#可选任务画布-restt-1235t-1236)
+- [Skill 资产与治理 REST](#skill-资产与治理-restt-1237t-1238)
+- [召回预算与 Loadout 装配](#召回预算与-loadout-装配t-1239)
+- [MCP 任务画布与召回适配](#mcp-任务画布工具t-1236)
 - [错误码](#错误码)
 - [SDK 示例](#sdk-示例)
 
@@ -32,10 +37,17 @@ LightMem（光明记忆，LIMS）提供 RESTful HTTP API，覆盖记忆的**创�
 ### 启动服务
 
 ```sh
-# 骨架模式（内存 SQLite，跑通链路用）
+# 开发/测试模式：不提供持久化文件路径时 SQLite 为内存库，不跨进程保留数据
 lightmem-kernel -backend-override sqlite -listen :8080
 
-# 生产模式（pgvector 后端，需配置 profile）
+# Solo 生产持久化路径（默认 profile 的 SQLite 为文件）
+lightmem-kernel -profile ../profiles/lims-solo.profile.yaml
+
+# 可选增量能力（默认关；仅按需加对应参数；不会自动改已有部署）
+lightmem-kernel -profile ../profiles/lims-solo.profile.yaml -task-canvas
+lightmem-kernel -profile ../profiles/lims-solo.profile.yaml -loadout-budget
+
+# Family 模式（pgvector 后端，需配置 profile）；新治理/画布未在本轮真机验收
 lightmem-kernel -profile ../profiles/lims-family.profile.yaml
 ```
 
@@ -96,6 +108,29 @@ LightMem 采用**租户隔离 + 用户可见性**双层权限模型，不依赖�
 | `GET` | `/loadouts/resolve` | T-1239 按租户/团队/Agent/角色/任务解析 Loadout（默认关闭） | P2-B3 |
 | `GET` | `/loadouts/{loadout_id}` | T-1239 读取指定/当前 Loadout 版本（默认关闭） | P2-B3 |
 | `GET` | `/loadouts/{loadout_id}/versions` | T-1239 列出 Loadout 版本历史（默认关闭） | P2-B3 |
+| `POST` | `/task-canvas/tasks` | T-1235 创建任务画布（需 `-task-canvas`/`LIMS_TASK_CANVAS=1`） | 可选任务画布 |
+| `GET` | `/task-canvas/tasks/{task_id}` | 读取任务元数据 | 可选任务画布 |
+| `DELETE` | `/task-canvas/tasks/{task_id}` | 删除任务与 ref 授权（共享原文只在最后引用移除时删文件） | 可选任务画布 |
+| `GET` | `/task-canvas/tasks/{task_id}/view` | 有界摘要或单节点详情（`expand`；详情需 `node_id`） | 可选任务画布 |
+| `POST` | `/task-canvas/tasks/{task_id}/nodes` | 添加节点摘要、依赖和 ref 索引 | 可选任务画布 |
+| `GET` | `/task-canvas/tasks/{task_id}/nodes/{node_id}` | 读取单节点详情 | 可选任务画布 |
+| `PATCH` | `/task-canvas/tasks/{task_id}/nodes/{node_id}/status` | 更新状态，可带 `expected_version` | 可选任务画布 |
+| `POST` | `/task-canvas/tasks/{task_id}/nodes/{node_id}/refs` | 给节点追加受权 ref | 可选任务画布 |
+| `GET` | `/task-canvas/tasks/{task_id}/nodes/{node_id}/ref` | 按已绑定 ref 读取原文（默认 64KiB / 硬上限 1MiB） | 可选任务画布 |
+| `POST` | `/task-canvas/cleanup` | 清理当前 actor 的到期任务 | 可选任务画布 |
+| `POST`/`GET` | `/skills` | T-1237 创建 Skill 版本（默认 draft）或列当前版本；需显式启用 | Skill 资产与治理 |
+| `GET` | `/skills/{asset_id}`、`/skills/{asset_id}/versions`、`/skills/{asset_id}/versions/{version}` | 读取当前/历史不可变 Skill 版本 | Skill 资产与治理 |
+| `POST` | `/skills/{asset_id}/versions` | 发布新版本（只接受 `active`/`draft`）；不等于经过治理审核 | Skill 资产与治理 |
+| `POST` | `/skills/recall` | 显式 Skill 候选召回；不返回或自动执行 steps | Skill 资产与治理 |
+| `POST`/`GET` | `/assets` | T-1238 创建治理草稿（强制 draft）或列治理目录（普通模式仅 active + 有效证据） | Skill 资产与治理 |
+| `GET` | `/assets/metrics` | 独立的资产治理计数快照 | Skill 资产与治理 |
+| `POST` | `/assets/recall` | 治理目录召回（只收 active + 有效证据的候选） | Skill 资产与治理 |
+| `GET` | `/assets/{asset_id}` | 读取治理记录（可指定版本） | Skill 资产与治理 |
+| `POST` | `/assets/{asset_id}/versions` | 追加受治理草稿版本 | Skill 资产与治理 |
+| `GET`/`POST` | `/assets/{asset_id}/evidence`、`/assets/{asset_id}/evidence/refresh` | 查看或刷新证据链并写审计 | Skill 资产与治理 |
+| `POST` | `/assets/{asset_id}/versions/{version}/transition`、`/trust` | 显式审核/生命周期转移或更新可信度 | Skill 资产与治理 |
+| `GET` | `/assets/{asset_id}/audit` | 查询持久审计（按角色/资产权限与租户隔离） | Skill 资产与治理 |
+| `POST` | `/assets/{asset_id}/cleanup` | 清理治理资产及版本、保留脱敏审计墓碑；不代替底层记忆 GDPR | Skill 资产与治理 |
 
 ---
 
@@ -664,6 +699,14 @@ http_request_duration_ms_bucket{le="100"} 12000
 
 ---
 
+## 可选任务画布 REST（T-1235/T-1236）
+
+`-task-canvas` 或 `LIMS_TASK_CANVAS=1` 显式启用（默认关）；需认证身份，tenant/owner 取服务端认证上下文。SQLite 复用现有数据库加 `task_canvas_*` 表，原文走 `storage.archive.path`；未配置 archive 时只有元数据，带 ref 的读写明确返回 `ref_store_unavailable`。摘要视图不返回 `detail`/原文；指定 `node_id` 才展开单个节点，按受权且已绑定到该 task+node 的 ref 才可读原文。完整字段、预算视图截断、并发和回滚契约见 [任务画布](task-canvas.md) 与 [OpenAPI](api.openapi.yaml)。PG/Qdrant 后端边界见 [验收报告](plans/lightmem-upgrade-20261223-results.md)。
+
+## Skill 资产与治理 REST（T-1237/T-1238）
+
+由 `-loadout-budget` 或 `LIMS_LOADOUT_BUDGET=1` 同时装配（默认关）；嵌入程序也可单独调用 `EnableSkillRoutes(srv)` / `EnableAssetGovernanceRoutes(srv)`。`/skills` 管不可变版本与显式召回；`/assets` 管目录、证据链、独立审核、持久审计和 GDPR 清理。治理主路径为 `draft → reviewed → active → deprecated → archived`（允许受控回退/重审，详表见资产治理文档）；审核/激活须治理角色且不能自审，至少一条证据经校验 `valid`；默认 memory 解析器只解析 `memory`，其他类型标 `unverified` 而非伪造有效。完整字段、权限、错误码与边界见 [Skill 资产](skill-assets.md) 和 [资产治理](asset-governance.md)。
+
 ## 召回预算与 Loadout 装配（T-1239）
 
 新能力默认**关闭**；kernel 需以 `-loadout-budget` 或 `LIMS_LOADOUT_BUDGET=1` 显式启用（开启后同时注册 `/skills*`、`/assets*`、`/loadouts*` 与 `POST /tools/memory/recall/budget`）。未开启时上述新路径返回 404，旧 `POST /tools/memory/recall` 与 `GET /search` 参数/默认输出不变。
@@ -696,7 +739,9 @@ http_request_duration_ms_bucket{le="100"} 12000
 - 认证请求的 `tenant_id/user_id/agent_id` 必须与 token 一致，`role` 必须来自 token roles；伪造返回 403。未认证兼容路径忽略 `role` 查询参数，不能凭空获得角色。
 - 记忆权限/项目/时间过滤与 T-1238 Skill active/证据/权限/项目/触发过滤全部在排序与预算之前完成；预算截断不会重新装入未授权候选。
 
-详细设计、A/B 原始测量与限制见 `docs/loadout-budget.md`。
+详细设计、A/B 原始测量与限制见 [预算与 Loadout](loadout-budget.md)。当前 `lightmem-kernel` 启动装配传入 `nil` TokenCounter，`max_tokens` 在未注入适配器时返回 `422 tokenizer_unavailable`；嵌入程序可通过 `BudgetRecallService.SetTokenCounter` 注入真实适配器，不能把 rune/UTF-8 字节上限当成精确 token 上限。
+
+> 部署与后端边界：上述新路由的启动接线与端到端实测以 SQLite Solo 为主；PG/Qdrant 未做本轮真机验收。T-1241 独立条件试点判决 `defer`，未新增异步提炼或外部索引。实测收益只报 UTF-8 字节与恢复，`exact_tokens=null`；详见 [T-1240 验收报告](plans/lightmem-upgrade-20261223-results.md) 与 [T-1241 试点报告](plans/lightmem-upgrade-20261223-async-hybrid.md)。
 
 ---
 
@@ -724,9 +769,11 @@ http_request_duration_ms_bucket{le="100"} 12000
 
 ## MCP 任务画布工具（T-1236）
 
-MCP 服务端（`lightmem-mcp`）通过既有 loopback REST 适配器调用 T-1235 的 `/task-canvas/*` 端点（不直接导入业务函数）。既有 13 个工具的参数与默认返回不变；`tools/list` 现共 19 个工具（新增 6 个画布工具）。
+MCP 服务端（`lightmem-mcp`）通过既有 loopback REST 适配器调用 T-1235 的 `/task-canvas/*` 端点（不直接导入业务函数）。既有 13 个工具的默认调用行为不变；`tools/list` 现共 19 个工具（新增 6 个画布工具）；`lightmem_recall` schema 另新增可选预算/Loadout 参数（见上）。未新增独立 Skill/Loadout MCP 工具。
 
 **默认开关**：kernel REST 需以 `-task-canvas` 或 `LIMS_TASK_CANVAS=1` 开启任务画布（默认关，未开启时 `/task-canvas/*` 404，MCP 调用返回明确工具错误）。MCP 工具本身仍按既有方式在 `tools/list` 中可见。
+
+`lightmem_recall` 仅在显式传预算/Loadout 参数（`max_items/max_chars/max_bytes/max_tokens/timeout_ms/loadout_id/loadout_version/task/team_id`）时走 `POST /tools/memory/recall/budget` 并返回预算格式；未传这些参数时继续调用旧 `/tools/memory/recall`，默认行为和返回不变。预算入口默认关闭，新参数在未启用时返回工具错误，不会静默降级。
 
 | MCP 工具 | 对应 REST | 用途/边界 |
 |---|---|---|

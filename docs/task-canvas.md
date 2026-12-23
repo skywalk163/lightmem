@@ -24,7 +24,7 @@
 
 profile 示例说明（`profiles/lims-solo.profile.yaml` 的 features 注释）与
 `profiles/lims.profile.schema.json` 的 `features.task_canvas` 字段同步记录该开关（默认 `false`）。
-当前版本的显式启用入口是启动参数/环境变量；profile 中的声明保留给后续版本接线。
+当前版本的显式启用入口是启动参数/环境变量；profile 中的 `features.task_canvas` 只是预留声明，不参与自动接线。需要原文能力时确保 `storage.archive.path` 指向可持久目录。
 
 ## 2. HTTP 路由清单
 
@@ -205,10 +205,9 @@ CREATE INDEX IF NOT EXISTS idx_task_canvas_refs_ref ON task_canvas_refs (ref);
     `go test -run TestTaskCanvasPGLive ./... -count=1`。
   - **本轮未在真实 PG 环境运行**：`TestTaskCanvasPGSchemaAdditive` 只验证 schema 文本
     的 additive 性，`TestTaskCanvasPGLive` 在未设置 DSN 时明确 Skip，不报真机 PASS。
-  - 现有 `pgBackend` 未暴露 `DB()`，且本卡文件范围不含 `backend_pg.go`，所以经
-    `NewTaskCanvasService(backend=pgvector)` 会明确返回 `backend_unsupported`；
-    后续需要 PG 真机接线时在文件域允许的卡里给 `pgBackend` 增加 `DB()` 并调用
-    `NewTaskCanvasPGService` 即可。
+  - 后续 `kernel/skill_store.go` 已补充 `pgBackend.DB()` 供同系列新服务复用，但任务画布的通用构造器
+    `NewTaskCanvasService(backend=pgvector)` 仍明确返回 `backend_unsupported`，`lightmem-kernel` 的
+    `-task-canvas` 启动接线实测为 SQLite Solo；PG 仍需显式 `NewTaskCanvasPGService` 并经独立真机验证。
 
 ## 7. 迁移与回滚
 
@@ -223,7 +222,7 @@ CREATE INDEX IF NOT EXISTS idx_task_canvas_refs_ref ON task_canvas_refs (ref);
 
 ## 8. 测试与未覆盖项
 
-本机实跑命令（macOS，Go 1.25.14）：
+历史 T-1235 交付时的 macOS 实跑命令（Go 1.25.14）；合入后完整 Solo 重启/权限/预算验收见 [T-1240 报告](plans/lightmem-upgrade-20261223-results.md)，不把本节单卡测试当成跨后端真机通过：
 
 ```bash
 cd kernel
@@ -259,11 +258,12 @@ go test ./... -count=1          # 卡面 verify
 - 真实 PostgreSQL 未跑（仅 schema 文本 + 可跳过的 live test）；
 - Qdrant 不支持（显式错误）；
 - 未做前端/Memory Hub/LLM 总结器/常驻提炼/异步队列/召回策略改动；
-- 未跑真实 LLM 的 token 压缩率或端到端成功率（T-1235 只交付服务与契约，T-1236 再做
-  payload 对照）；本卡未引入任何第三方 Go 依赖，未改 `go.mod` / `go.sum` / 旧 SQL。
+- 本卡只交付服务与契约；T-1236 已补齐 MCP 闭环与离线 payload 对照（见 `docs/api.md`），T-1240 已补充 Solo 端到端压缩/恢复实测；真实在线 LLM 的 token 用量与成功率仍未测。本卡未引入任何第三方 Go 依赖，未改 `go.mod` / `go.sum` / 旧 SQL。
 
-## 9. 后续卡调用约定（T-1236）
+## 9. MCP 适配实现与调用约定（T-1236 已合入）
 
-后续 MCP 工具（`kernel/mcp_tools_canvas.go`）应通过现有 loopback REST 适配器调用
+MCP 工具（`kernel/mcp_tools_canvas.go`）通过现有 loopback REST 适配器调用
 上述 `/task-canvas/*` 路由，不复制 HTTP handler、不绕过认证/租户过滤；摘要视图只输出
-短字段，展开/取原文必须显式指定节点/ref。
+短字段，展开/取原文必须显式指定节点/ref。既有 13 个工具的默认行为不变，新增 6 个
+`lightmem_canvas_*` 工具随 `tools/list` 可见，kernel 未启用画布时调用返回明确工具错误。
+本文的单卡实测只代表画布与 MCP 画布契约；预算/Loadout 的独立测试证据见 [预算与 Loadout](loadout-budget.md)。

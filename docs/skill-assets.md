@@ -1,8 +1,9 @@
 # Skill 资产模型与最小召回（T-1237 / P1-B1）
 
-> 状态：新内核能力，**默认关闭**。旧 `/search`、`/tools/memory/recall`、MemoryKind
-> (`event/fact/preference/procedure/goal`) 与 `PkgSkill` 语义均未改动；只有显式调用
-> `EnableSkillRoutes(srv)` 后才会挂载 `/skills*` 端点。
+> 状态：T-1237 已完成并合入，**默认关闭**。旧 `/search`、`/tools/memory/recall`、MemoryKind
+> (`event/fact/preference/procedure/goal`) 与 `PkgSkill` 语义均未改动；`lightmem-kernel` 仅在
+> `-loadout-budget` 或 `LIMS_LOADOUT_BUDGET=1` 时调用 `EnableSkillRoutes(srv)` 并挂载 `/skills*`；
+> 也可在嵌入程序中显式调用。本页的 `/skills` 契约不等于已经过资产治理审核（见 [资产治理](asset-governance.md)）。
 
 ## 1. 模型（`kernel/skill_asset.go`）
 
@@ -81,7 +82,7 @@ HTTP 映射 422；重复/冲突版本映射 409；越权映射 403；不存在 4
 
 ## 5. HTTP 端点与启停
 
-启用（例如在 `cmd/lightmem-kernel/main.go` 或测试中显式调用）：
+启用（内核生产入口已接线到 `cmd/lightmem-kernel/main.go`；也可在嵌入程序或测试中显式调用）：
 
 ```go
 kernel.EnableSkillRoutes(srv) // 追加一条 routeHook；不调用则旧 Handler 完全不变
@@ -106,5 +107,5 @@ kernel.EnableSkillRoutes(srv) // 追加一条 routeHook；不调用则旧 Handle
 - 测试：`cd kernel && go test ./... -count=1`（新增 `TestSkill*`/`TestAssetVersion*`）。
 - 回退：不调用 `EnableSkillRoutes` 即无新路由；Skill 新表独立，不影响旧表；
   如需清理可删除三张 `skill_asset_*` 表，旧记忆数据不受影响。
-- 仍未覆盖：PG/Qdrant 实机验证、审核状态机与持久审计、Loadout 预算装配
-  （分别由 T-1238 / T-1239 在其路径内实现）。
+- 后续已在同系列交付：T-1238 审核状态机、证据与持久审计（`/assets*`），T-1239 预算/Loadout（同一 `-loadout-budget` 开关）；它们仍是默认关，详见对应文档。
+- 未覆盖：PG/Qdrant 实机验证；启动接线与端到端实测以 SQLite Solo 为主。未注入真实 tokenizer 时预算入口的 `max_tokens` 明确返回 `tokenizer_unavailable`。

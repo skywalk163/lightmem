@@ -7,7 +7,7 @@
 - `kernel/asset_governance_http.go`：`/assets*` HTTP 路由（显式 `EnableAssetGovernanceRoutes` 启用）
 - 复用 T-1237：`SkillStore`、不可变版本表 `skill_asset_versions`、状态表 `skill_asset_states`、指针表 `skill_asset_heads`
 
-> 兼容性：不改旧 `MemoryKind`（event/fact/preference/procedure/goal）、旧 `/memories` `/search` `/tools/memory/recall` 路由与旧表结构；未调用 `EnableAssetGovernanceRoutes` 时 `routeHooks` 不变、零回归。T-1239 会在 `main.go` 按开关接线。
+> 兼容性：不改旧 `MemoryKind`（event/fact/preference/procedure/goal）、旧 `/memories` `/search` `/tools/memory/recall` 路由与旧表结构；未调用 `EnableAssetGovernanceRoutes` 时 `routeHooks` 不变、零回归。T-1239 已在 `main.go` 接线：`-loadout-budget` 或 `LIMS_LOADOUT_BUDGET=1` 同时启用 `/assets*` 等新路由，默认仍关。
 
 ## 1. 治理数据表（新增，幂等创建）
 
@@ -101,7 +101,7 @@ draft ──► reviewed ──► active ──► deprecated ──► archive
 
 ## 8. HTTP 端点
 
-启用：在 `NewAPIServer` 后显式调用 `EnableAssetGovernanceRoutes(srv)`（默认关闭，不改变 `routeHooks`）。已在 T-1237 启用 `/skills` 时两者路径不冲突。
+启用：`lightmem-kernel` 以 `-loadout-budget` 或 `LIMS_LOADOUT_BUDGET=1` 启用（同时装配 `/skills*`、`/assets*`、`/loadouts*` 与硬预算召回）；嵌入程序可在 `NewAPIServer` 后显式调用 `EnableAssetGovernanceRoutes(srv)`（单独调用仅追加该治理路由，默认不改变 `routeHooks`）。与 `/skills` 路径不冲突。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -138,3 +138,5 @@ draft ──► reviewed ──► active ──► deprecated ──► archive
 - 重点用例：`TestAssetGovernance*`、`TestGovernanceState*`、`TestEvidenceChain*`。
 - PG 后端走同套 SQL（`?`→`$n` 重写），但本机未连接 PostgreSQL 实机验证；SQLite 文件重启持久化已实测。
 - `evidence.ResolvedAt` 取刷新时间；`stale` 语义依赖注入解析器；默认 memory 解析器只判定 valid/missing/deleted/unverified。
+- 后续 T-1239 已交付硬预算/Loadout，并在预算装配入口过滤到 active + 有效证据；显式 `/assets/recall` 与 `/skills/recall` 的接口和触发匹配语义仍保留，不保证任意查询命中（T-1240 夹具中的部分查询即为 0 命中）。
+- 独立条件试点 T-1241 已合入评估报告，结论 `defer`：不新增异步自动审核、外部索引或后台 worker。

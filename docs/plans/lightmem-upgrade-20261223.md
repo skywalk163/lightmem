@@ -1,7 +1,7 @@
 # lightmem 轻量升级计划：从记忆条目到可复用、可治理的资产
 
-> 发布：2026-12-23 · Hive 主线系列 `lightmem-upgrade-20261223` · 独立条件试点系列 `lightmem-async-hybrid-probe` · 目标仓 `skywalk163/lightmem`
-> 基线：主仓 `origin/main` = `ec8768abeb21852e5c63b462abb8a00f9b77108d`（2026-12-23 核对）。
+> 发布：2026-12-23 · 交付适配：2026-12-24 · Hive 主线系列 `lightmem-upgrade-20261223` · 独立条件试点系列 `lightmem-async-hybrid-probe` · 目标仓 `skywalk163/lightmem`
+> 规划基线：主仓 `origin/main` = `ec8768abeb21852e5c63b462abb8a00f9b77108d`（2026-12-23 核对）；**交付快照**：`origin/main` = `a14fbc7c2578014ff119a214ffb8503aabb82723`（2026-12-24，T-1241 已合入）。下文第 0～7 节保留原规划与设计依据；第 8 节记录合入后的事实与边界。
 > 本计划吸收 [TencentDB Agent Memory](https://github.com/Tencent/TencentDB-Agent-Memory) 的产品思路，不复制它的部署重量，也不把对比材料中的宣传数字当成 lightmem 的实测结果。
 
 ## 0. 一页结论
@@ -174,7 +174,7 @@ token 预算应使用真实计数或有明确误差上界的适配器；无可�
 
 ## 7. 权威入口与发布证据
 
-- 方案权威源：[lightmem 升级计划](https://github.com/skywalk163/hive/blob/main/docs/plans/lightmem-upgrade-20261223.md)（协调仓 `origin/main`）；任务卡位于该仓 `tasks/T-1233.md` 至 `tasks/T-1241.md`。
+- 方案权威源：[lightmem 升级计划](https://github.com/skywalk163/hive/blob/main/docs/plans/lightmem-upgrade-20261223.md)（协调仓 `origin/main`）；任务卡位于该仓 `tasks/T-1233.md` 至 `tasks/T-1241.md`。**2026-12-24 查收**：主线 `lightmem-upgrade-20261223` 为 done **8/8**，独立试点 `lightmem-async-hybrid-probe` 为 done **1/1**；T-1241 的判决是 `defer`，不是插件已实现。
 - 主线查看：`hive series show lightmem-upgrade-20261223`；条件试点查看：`hive series show lightmem-async-hybrid-probe`。Hive 列表中的 `ready` 表示待领取，**不代表已实现或已验收**。
 - 依据代码：[记忆模型](https://github.com/skywalk163/lightmem/blob/ec8768abeb21852e5c63b462abb8a00f9b77108d/kernel/model.go)、[引用存储](https://github.com/skywalk163/lightmem/blob/ec8768abeb21852e5c63b462abb8a00f9b77108d/kernel/refstore.go)、[路由](https://github.com/skywalk163/lightmem/blob/ec8768abeb21852e5c63b462abb8a00f9b77108d/kernel/router.go)、[MCP 工具注册](https://github.com/skywalk163/lightmem/blob/ec8768abeb21852e5c63b462abb8a00f9b77108d/kernel/mcp.go)、[多信号融合](https://github.com/skywalk163/lightmem/blob/ec8768abeb21852e5c63b462abb8a00f9b77108d/kernel/rank_fusion.go)。
 - 外部参照：[TencentDB Agent Memory 官方仓库](https://github.com/Tencent/TencentDB-Agent-Memory)；具体产品能力以官方当期文档为准。本计划中的收益目标、默认关、数据模型与里程碑是本仓升级决策，不是腾讯已给出的承诺。
@@ -189,3 +189,18 @@ token 预算应使用真实计数或有明确误差上界的适配器；无可�
 - **分阶段交付与运维**：先在 SQLite + Solo 的小闭环内验证，再叠加治理与装配；PG/Qdrant 若支持须有同口径测试，缺环境时显式标注覆盖边界；不把外部依赖或完整平台列为第一阶段的入场券。每阶段可独立发布，不引入强制迁移；默认不召回草稿、已弃用、归档资产；备份恢复与 GDPR 删除纳入对应阶段的交付，而非留到最终宣传。
 - **量化与停止线**：以 token 数为主要指标，在固定中文/英文、长工具输出/多分支、不同 tokenizer 下分别报告实际装配文本的字符数、UTF-8 字节数与所选 tokenizer 的 token 数，三者分开、不得互相冒充；对照原始工具全文 vs 画布摘要 vs 画布+引用注入的 payload，同时报告端到端用量、成功率、状态恢复、读取延迟与磁盘开销。设明确预算、对照与停止线（相对全文注入 token 至少降低 30% 且正确性/恢复不降；否则停下修正，不调大预算美化）。字符预算可由服务端确定性执行；token 预算须真实计数或标注误差上界，未知时不得假装精确。
 - **验证边界**：实现卡须在具备 Go 1.25 的 POSIX 环境真跑 `go test ./... -count=1`；Windows 可编辑但不能把「未运行 Go」当 PASS；未实测的后端/平台须显式标注。
+
+<a id="lightmem-upgrade-acceptance"></a>
+
+### 8.1 查收与文档适配（2026-12-24）
+
+| 阶段 / 卡 | 查收结果 | 实际交付（以本仓合入代码与报告为准） |
+|---|---|---|
+| 计划 | T-1233 done | 计划、落地边界补充、文档守卫；本节的查收状态不改写历史设计。 |
+| P1 上下文压缩 | T-1234～T-1236 done | 纯 Go 卸载/画布参考、SQLite additive 任务画布与 Ref 权限、MCP 6 个画布工具与端到端恢复测试。 |
+| P2 做法与治理 | T-1237、T-1238 done | Skill 资产与不可变版本、资产目录、证据链、审核状态机、持久审计与 GDPR 清理；与旧 `procedure/goal/PkgSkill` 隔离。 |
+| P3 可控装配 | T-1239 done | `-loadout-budget`/`LIMS_LOADOUT_BUDGET=1` 同时装配 Skill、治理、Loadout、硬预算路由；`lightmem_recall` 仅显式传新参数走预算入口。精确 token 需真实 `TokenCounter`，启动路径未注入时 `max_tokens` 返回 `tokenizer_unavailable`。 |
+| 验收关口 | T-1240 done，**GO（限已测范围）** | 9/9 硬不变量通过；C 组相对全量基线降 54.01% UTF-8 字节、3 次重复一致、16/16 关键细节可按需恢复且原文逐字节一致。无真实 tokenizer 时 `exact_tokens=null`，不宣称精确 token 降幅；在线 LLM、PG/Qdrant 真机未测。证据见 [验收报告](lightmem-upgrade-20261223-results.md)。 |
+| P4 条件试点 | T-1241 done，**`defer`** | 只交付离线探针与评估：当前实测未显示需要异步 worker/外部索引；不新增生产开关或运行依赖。见 [试点报告](lightmem-upgrade-20261223-async-hybrid.md)。 |
+
+**运维与回退：** 既有 quickstart 与默认路由不改；画布、Skill/治理/预算均需启动参数或环境变量 opt-in，重启前确认所选能力已按预期装配。`storage.archive.path` 用于画布原文；`storage.sqlite.path` 留空/`:memory:` 不跨进程持久化。画布与 Skill/Loadout 的启动接线实测以 SQLite Solo 为主；画布通用构造器对 pgvector/Qdrant 明确返回不支持，PG 需显式 `NewTaskCanvasPGService` 且本轮未真机验证。回退时先关闭新开关并重启；需要移除表/资产时按对应能力文档执行受控清理与备份，不把关闭开关等同于删除数据。本仓不自动改生产部署。

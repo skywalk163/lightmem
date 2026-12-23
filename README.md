@@ -1,10 +1,12 @@
-# 光明记忆（LIMS）v2.4.1（R16 收口）
+# 光明记忆（LIMS）v2.4.1 + 轻量升级系列（2026-12-23～24 合入）
 
 [![Go Version](https://img.shields.io/badge/Go-1.25-blue)](https://golang.org/)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
 > **让 AI Agent 像人一样拥有长期记忆**
 > 多租户 · 多用户 · 多Agent · 可插拔后端 · 四层温度分层
+
+> **2026-12-23～24 系列更新：** 保留 Solo 默认轻量路径，新增可选的上下文卸载/任务画布、版本化 Skill 与资产治理、召回硬预算和 Loadout 装配。新路由默认关闭，既有接口的默认行为不变。详见下方「轻量升级系列」与 [升级计划](docs/plans/lightmem-upgrade-20261223.md)。
 
 > **接七个 AI 客户端时，配置写法各不相同——写错不报错，只是工具不出现。** 要接入你自己的工具链，
 > 或迁移到 family 档（PostgreSQL + pgvector），可以让我们代跑一次（付费）：
@@ -36,7 +38,22 @@ sh integrations/quickstart/install.sh      # 一条命令：起服务 + 签 toke
 > - 完整档位能力矩阵见 [`docs/档位能力矩阵.md`](docs/档位能力矩阵.md)。
 > - **哪些由本套件负责、哪些由部署方负责**（守护、备份、主备、负载均衡）见 [`docs/核心与外围边界_v1.0.md`](docs/核心与外围边界_v1.0.md)。
 
-- **可选任务画布（T-1235/T-1236，默认关）**：`-task-canvas` 或 `LIMS_TASK_CANVAS=1` 开启持久任务画布（复用现有 SQLite additive 表 + RefStore 原文）；MCP 新增 6 个 `lightmem_canvas_*` 工具（摘要优先 → 指定节点展开 → 按 ref 下钻），既有 13 个工具的参数与默认返回不变。详见 [`docs/task-canvas.md`](docs/task-canvas.md) 与 [`AGENTS.md`](AGENTS.md)。
+---
+
+<a id="lightmem-upgrade"></a>
+
+## ✨ 轻量升级系列（2026-12-23～24 合入）
+
+主线八张卡（T-1233～T-1240）全部合入；条件试点 T-1241 独立完成，结论是 **`defer`（暂缓）**，未新增异步插件或外部索引。默认部署仍是一个 Go 内核进程 + 现有 SQLite 文件，不新增第三方 Go 依赖、常驻提炼 worker、必配 LLM 或外部数据库。
+
+| 可选能力 | 实际启用入口（默认关） | 交付与边界 | 文档 |
+|---|---|---|---|
+| **上下文卸载 + 任务画布** | `-task-canvas` 或 `LIMS_TASK_CANVAS=1` | 短摘要、依赖、按节点展开、按 ref 校验取回原文；SQLite 复用现有数据库加新表，原文走 `storage.archive.path`。MCP 新列 6 个 `lightmem_canvas_*` 工具，未启用时调用返回明确工具错误。 | [任务画布](docs/task-canvas.md) |
+| **Skill 资产与治理** | `-loadout-budget` 或 `LIMS_LOADOUT_BUDGET=1` | 同一开关启用 `/skills*`、`/assets*`、`/loadouts*` 与预算召回；不可变版本、证据链、显式审核状态机与持久审计。草稿/弃用/归档不进入默认治理召回。 | [Skill 资产](docs/skill-assets.md)、[资产治理](docs/asset-governance.md) |
+| **召回硬预算 + Loadout** | 同上；`lightmem_recall` 只有显式传预算/Loadout 参数才走新入口 | 字符/字节/条数/超时硬上限、角色/任务装配、active 且证据有效的 Skill；精确 token 预算须注入真实 `TokenCounter`，未注入时 `max_tokens` 返回 `tokenizer_unavailable`。 | [预算与 Loadout](docs/loadout-budget.md) |
+| **异步提炼 / 混合索引** | 不提供生产开关 | T-1241 只有离线探针与评估，证据不足，暂缓实现；不改变默认路径。 | [条件试点报告](docs/plans/lightmem-upgrade-20261223-async-hybrid.md) |
+
+**验证口径：** T-1240 的 FreeBSD/Solo 实测 9 项硬不变量通过；C 组按需下钻相对全量工具输出减少 **54.01% UTF-8 字节**，16/16 关键细节可恢复，3 次重复一致。未绑定真实 tokenizer，`exact_tokens=null`，因此不宣称精确 token 降幅；真实在线 LLM、PG/Qdrant 实机与浏览器体感未测。报告与原始证据见 [升级验收报告](docs/plans/lightmem-upgrade-20261223-results.md)。
 
 ---
 
@@ -138,6 +155,7 @@ curl "http://localhost:8080/search?q=客户A偏好&tenant_id=t1&viewer=u1"
 | **配置生成** | `integrations/agent-onboarding/gen_configs.py` | 生成 8 家可直接粘贴的 MCP 配置片段 |
 | 架构设计文档 | `lightmem.md` | 完整架构设计（v2.4.1，含 v2.4 Monty 建议与 v2.4.1 收口） |
 | **档位能力矩阵** | `docs/档位能力矩阵.md` | 四档能力边界如实标注（Solo/Family/SMB/Enterprise），每格附 file:line 或实测命令支撑 |
+| **轻量升级计划** | [`docs/plans/lightmem-upgrade-20261223.md`](docs/plans/lightmem-upgrade-20261223.md) | 保留边界、任务地图、验收与系列状态；能力文档见上表 |
 | 收口报告 | `.dumate/inbox/_R138_B线收口报告.md` | R138-B 任务交付报告 v5 |
 | 极简开发计划 | `.dumate/inbox/_R138_B线极简开发计划_4小时版.md` | 4 小时权重校准计划 |
 | 宣传文档 | `docs/lightmem_promo_v2.3.md` | 产品宣传文档 |
@@ -274,6 +292,12 @@ lightmem/
 │   ├── writepolicy.go         # WritePolicy 插件注册表
 │   ├── lifecycle.go           # BudgetManager / ForgettingEngine / ArchiveEngine / CoreMemoryManager
 │   ├── consolidate.go         # 后台整合 worker
+│   ├── context_pack.go        # 上下文卸载与轻量画布模型（纯 Go 参考）
+│   ├── task_canvas*.go        # 可选持久任务画布、Ref 权限与 HTTP
+│   ├── skill_*.go             # Skill 资产模型、不可变版本与路由
+│   ├── asset_*.go             # 资产目录、证据链、状态机与持久审计
+│   ├── loadout*.go            # 不可变 Loadout 配置与装配
+│   ├── recall_budget*.go      # 硬预算、TokenCounter 适配与新召回入口
 │   ├── flush.go               # L0→L1 落库边界 FlushPlan
 │   ├── forgetting_drift.go    # 参考系漂移衰减（旁路算子）
 │   ├── displacement_edge.go   # 记忆位移边（千脑）
@@ -294,6 +318,7 @@ lightmem/
 ├── eval/                      # 评测集与 KPI
 │   ├── eval_generate.go       # 评测集生成器
 │   ├── run_kpi.go             # KPI 基线评测器
+│   ├── context_assets/        # T-1240 上下文/资产验收夹具与原始证据
 │   ├── polaris/               # 北极星评测 runner（21 文件）
 │   ├── benchmarks/            # 公开基准适配（LongMemEval/LoCoMo/BEAM）
 │   ├── dataset/               # 评测集数据（12 jsonl，all=570 条）
@@ -303,7 +328,10 @@ lightmem/
 ├── profiles/                  # 四档 Profile 配置 + JSON Schema
 ├── checklists/                # FreeBSD 安全加固清单
 ├── manuals/                   # FreeBSD+ZFS 部署手册 + pf 规则
-├── scripts/                   # gate.sh 统一门禁 + 验证脚本
+├── scripts/                   # 统一门禁 + 验收脚本
+│   ├── gate.sh                # 统一门禁
+│   ├── verify_lightmem_upgrade.py  # T-1240 可重复 Solo 验收脚本
+│   └── probe_lightmem_plugins.py   # T-1241 离线条件试点探针（defer）
 ├── docs/                      # 文档
 │   └── lightmem_promo_v2.3.md # 宣传文档
 ├── .dumate/                   # 工作文件
@@ -387,6 +415,7 @@ storage_backend: sqlite
 | P7 合规与优化 | GDPR、P95 性能、SDK、公开基准对标、i18n、OpenAPI | ✅ 已交付 |
 | P8 集合体与多后端 | Qdrant 真机后端（`backend_qdrant.go`，R17 真机联调 4/4 PASS）、节点角色（`node_role.go`）、拓扑与撤销广播（`topology.go`）、跨节点 gRPC 真实现（`node_rpc.go` + `proto/`，默认关，本地回环通过） | ✅ 已交付（R16 骨架 + R17 真机落地；PG 18.6 迁入 lims-pg jail） |
 | P9 应用包生态 | 8 包生命周期、拓扑安装、包记忆抽取、e2e 测试 | ✅ 已交付 |
+| 轻量升级系列（2026-12-23） | T-1233～T-1240：画布、Skill 治理、硬预算/Loadout、验收；T-1241 独立条件试点暂缓 | ✅ 主线已合入；新功能默认关，见上表 |
 
 > 北极星里程碑（roadmap 泳道三）：**已达标**，M1 零 token 覆盖率 = **1.0000**（800/800，holdout_v2 真实语料）；R16 holdout_v3 补评同样 **M1=1.0000**（840/840）
 
@@ -402,7 +431,7 @@ storage_backend: sqlite
 
 ### 开发规范
 
-- 所有编译/测试/运行在 0.88 执行，本机仅编辑 + SFTP
+- Go 编译/测试/运行在具备 Go 1.25 的 POSIX 环境执行（FreeBSD 与 Linux 并列一等）；Windows 侧只做文档编辑与传输，不声称跑过 Go
 - 不调 LLM 生成评测集（模板 + 固定 seed）
 - 权重不写死为"调优好"（以 `eval/weights/` 校准文件为准，不再内联写死在文档）
 - 只增不改 Schema 语义（R14/R15/R16 已建立"只增不改白名单"与统一门禁 `scripts/gate.sh`）
