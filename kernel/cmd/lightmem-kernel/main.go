@@ -70,6 +70,8 @@ func main() {
 	// T-1235：可选持久任务画布，默认关（显式 -task-canvas 或 LIMS_TASK_CANVAS=1 才装配）。
 	// 使用现有 SQLite *sql.DB 的 additive 新表；不新建 DB 文件，不改旧表。
 	taskCanvasOn := flag.Bool("task-canvas", false, "enable optional persistent task canvas (default false; sqlite backend; refs use storage.archive.path)")
+	// T-1239：可选召回预算 + Loadout + Skill 治理路由，默认关（显式 -loadout-budget 或 LIMS_LOADOUT_BUDGET=1 才装配）。
+	loadoutBudgetOn := flag.Bool("loadout-budget", false, "enable T-1239 recall budget/loadout routes plus Skill assets/governance (default false)")
 	flag.Parse()
 
 	// 1) 装配 profile
@@ -253,6 +255,30 @@ func main() {
 		}
 		kernel.EnableTaskCanvas(svc)
 		log.Printf("[boot] task canvas enabled (backend=%s, ref_store_configured=%v)", backend.Name(), refStore != nil)
+	}
+
+	// 5f) T-1239：召回硬预算 + Loadout 装配 + T-1237/T-1238 Skill 资产/治理路由。
+	// 默认关：不设该开关时 routeHooks 为空、旧 /tools/memory/recall 与 /search 零回归。
+	if *loadoutBudgetOn || os.Getenv("LIMS_LOADOUT_BUDGET") == "1" {
+		loadoutStore, lsErr := kernel.NewLoadoutStore(backend)
+		if lsErr != nil {
+			_ = backend.Close()
+			log.Fatalf("[boot] loadout store: %v", lsErr)
+		}
+		if lsErr := loadoutStore.EnsureTables(context.Background()); lsErr != nil {
+			_ = backend.Close()
+			log.Fatalf("[boot] loadout tables: %v", lsErr)
+		}
+		budgetSvc, rbErr := kernel.NewBudgetRecallService(srv, loadoutStore, nil)
+		if rbErr != nil {
+			_ = backend.Close()
+			log.Fatalf("[boot] recall budget service: %v", rbErr)
+		}
+		kernel.EnableSkillRoutes(srv)
+		kernel.EnableAssetGovernanceRoutes(srv)
+		kernel.EnableLoadoutRoutes(srv, loadoutStore)
+		kernel.EnableRecallBudgetRoutes(srv, budgetSvc)
+		log.Printf("[boot] T-1239 recall budget/loadout/skill-governance routes enabled (backend=%s; token budget requires injected TokenCounter)", backend.Name())
 	}
 
 	// R29-T0 S0 接缝：启动自检（E 线硬化；默认关，需 -data-dir 才执行）。

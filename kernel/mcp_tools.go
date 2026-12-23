@@ -115,7 +115,8 @@ func toolRecallMeta() MCPTool {
 		Name: "lightmem_recall",
 		Description: "从 lightmem 跨层召回并做多信号融合，是记忆检索的首选工具。" +
 			"当用户的问题可能依赖此前保存的记忆、历史偏好或既有结论时调用。" +
-			"返回按融合得分排序的记忆条目及其 memory_id。",
+			"返回按融合得分排序的记忆条目及其 memory_id。" +
+			"可选（需服务端启用召回预算/装配路由）：传 max_items/max_chars/max_bytes/max_tokens/timeout_ms 或 loadout_id 等参数走硬预算装配入口，默认不传则保持旧行为。",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -127,6 +128,15 @@ func toolRecallMeta() MCPTool {
 				"top_k":            map[string]any{"type": "integer", "description": "可选：返回条数。"},
 				"include_archived": map[string]any{"type": "boolean", "description": "可选：是否包含 L3 归档层。"},
 				"as_of":            map[string]any{"type": "string", "description": "可选：时间回溯点（YYYY-MM-DD）。"},
+				"max_items":        map[string]any{"type": "integer", "description": "可选（预算模式）：最多装配条目数。"},
+				"max_chars":        map[string]any{"type": "integer", "description": "可选（预算模式）：注入正文最多 UTF-8 rune 数。"},
+				"max_bytes":        map[string]any{"type": "integer", "description": "可选（预算模式）：注入正文最多 UTF-8 字节数。"},
+				"max_tokens":       map[string]any{"type": "integer", "description": "可选（预算模式）：注入正文最多 token 数；需要服务端注入真实 tokenizer 适配器。"},
+				"timeout_ms":       map[string]any{"type": "integer", "description": "可选（预算模式）：请求内超时毫秒；超时保留已完成部分并标降级。"},
+				"task":             map[string]any{"type": "string", "description": "可选（预算模式）：任务维度选择器。"},
+				"team_id":          map[string]any{"type": "string", "description": "可选（预算模式）：团队维度选择器。"},
+				"loadout_id":       map[string]any{"type": "string", "description": "可选（预算模式）：显式 Loadout ID。"},
+				"loadout_version":  map[string]any{"type": "string", "description": "可选（预算模式）：显式 Loadout 版本。"},
 			},
 			"required":             []string{"text"},
 			"additionalProperties": false,
@@ -139,6 +149,43 @@ func handlerRecall(rc *mcpRESTClient) mcpToolHandler {
 		text := strArg(args, "text", "")
 		if strings.TrimSpace(text) == "" {
 			return "", fmt.Errorf("text 不能为空")
+		}
+		// T-1239 可选薄适配：仅当显式传预算/Loadout 参数时走新装配入口；
+		// 未传时与原逻辑逐位一致（旧端点/旧 body/旧格式化）。
+		budgetMode := false
+		for _, k := range []string{"loadout_id", "loadout_version", "task", "team_id"} {
+			if strings.TrimSpace(strArg(args, k, "")) != "" {
+				budgetMode = true
+			}
+		}
+		for _, k := range []string{"max_items", "max_chars", "max_bytes", "max_tokens", "timeout_ms"} {
+			if intArg(args, k, 0) != 0 {
+				budgetMode = true
+			}
+		}
+		if budgetMode {
+			body := map[string]any{"query": text}
+			for _, k := range []string{"tenant_id", "user_id", "agent_id", "project_id", "as_of", "task", "team_id", "loadout_id", "loadout_version"} {
+				if v := strArg(args, k, ""); v != "" {
+					body[k] = v
+				}
+			}
+			for _, k := range []string{"max_items", "max_chars", "max_bytes", "max_tokens", "timeout_ms"} {
+				if v := intArg(args, k, 0); v != 0 {
+					body[k] = v
+				}
+			}
+			if v := intArg(args, "top_k", 0); v > 0 {
+				body["fetch_top_k"] = v
+			}
+			if boolArg(args, "include_archived", false) {
+				body["include_archived"] = true
+			}
+			result, err := rc.do(ctx, "POST", "/tools/memory/recall/budget", nil, body)
+			if err != nil {
+				return "", err
+			}
+			return formatBudgetRecallResult(result), nil
 		}
 		body := map[string]any{"text": text}
 		for _, k := range []string{"tenant_id", "user_id", "agent_id", "project_id", "as_of"} {
@@ -158,6 +205,44 @@ func handlerRecall(rc *mcpRESTClient) mcpToolHandler {
 		}
 		return formatRecallResult(result, text), nil
 	}
+}
+
+func formatBudgetRecallResult(result map[string]any) string {
+	items := extractList(result["items"])
+	usage := mapOf(result["usage"])
+	var b strings.Builder
+	fmt.Fprintf(&b, "预算召回：%d 条（degraded=%s timed_out=%s）\n",
+		len(items), fieldOf(result, "degraded"), fieldOf(result, "timed_out"))
+	fmt.Fprintf(&b, "预算用量：items=%s/%s chars=%s/%s bytes=%s/%s tokens=%s/%s tokens_counted=%s tokenizer=%s@%s loadout=%s@%s\n",
+		fieldOf(usage, "items"), fieldOf(usage, "max_items"),
+		fieldOf(usage, "chars"), fieldOf(usage, "max_chars"),
+		fieldOf(usage, "bytes"), fieldOf(usage, "max_bytes"),
+		fieldOf(usage, "tokens"), fieldOf(usage, "max_tokens"),
+		fieldOf(usage, "tokens_counted"),
+		fieldOf(usage, "tokenizer"), fieldOf(usage, "tokenizer_version"),
+		fieldOf(result, "loadout_id"), fieldOf(result, "loadout_version"))
+	for i, item := range items {
+		fmt.Fprintf(&b, "%d. [%s:%s@%s score=%s priority=%s%s] %s\n", i+1,
+			fieldOf(item, "kind"), fieldOf(item, "id"), fieldOf(item, "version"),
+			fieldOf(item, "score"), fieldOf(item, "priority"), fieldOf(item, "status"),
+			fieldOf(item, "text"))
+		if fieldOf(item, "truncated") == "true" {
+			fmt.Fprintf(&b, "   truncated=true reason=%s\n", fieldOf(item, "truncation_reason"))
+		}
+		if refs := extractList(item["evidence_refs"]); len(refs) > 0 {
+			parts := make([]string, 0, len(refs))
+			for _, ref := range refs {
+				parts = append(parts, fieldOf(ref, "kind")+":"+fieldOf(ref, "ref"))
+			}
+			fmt.Fprintf(&b, "   evidence_refs=%s\n", strings.Join(parts, ","))
+		}
+	}
+	if degs := extractList(result["degradations"]); len(degs) > 0 {
+		for _, d := range degs {
+			fmt.Fprintf(&b, "降级：%s %s\n", fieldOf(d, "code"), fieldOf(d, "message"))
+		}
+	}
+	return b.String()
 }
 
 func toolSearchMeta() MCPTool {

@@ -1856,6 +1856,190 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
 
+  # ========== T-1239：召回硬预算与 Loadout 装配（默认关闭） ==========
+
+  /tools/memory/recall/budget:
+    post:
+      summary: 硬预算召回与 Loadout 装配（需 -loadout-budget 或 LIMS_LOADOUT_BUDGET=1）
+      description: |
+        默认关闭；未启用时 404。所有租户/可见性/active/证据/权限过滤先于排序与预算执行。
+        预算只统计将注入的正文字段 Text；max_chars 为 UTF-8 rune 数，max_bytes 为 UTF-8 字节数；
+        max_tokens 需要服务端注入真实 TokenCounter 适配器，否则返回 422 tokenizer_unavailable。
+        超时保留已完成且已授权的条目并返回 degraded/timed_out 与降级原因。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BudgetRecallRequest' }
+      responses:
+        '200':
+          description: 预算装配结果（可能带 degraded/timed_out 显式标记）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BudgetRecallResponse' }
+        '400':
+          description: 非法 JSON 或未知字段
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: 身份/租户/角色伪造或无权限
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: 无匹配 Loadout
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Loadout 匹配歧义
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: 非法预算或 tokenizer 不可用
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '503':
+          description: 新路由未启用或存储不可用
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /loadouts:
+    post:
+      summary: 发布不可变 Loadout 版本（管理/治理角色）
+      description: 需 -loadout-budget 或 LIMS_LOADOUT_BUDGET=1；仅认证 token 中的 admin/governance/loadout_admin 可写，tenant 必须与 token 一致。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoadoutConfig' }
+      responses:
+        '201':
+          description: 已发布的新不可变版本
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoadoutConfig' }
+        '400':
+          description: 非法 JSON 或未知字段
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: 非管理/治理角色或跨租户伪造
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: 版本已存在或必须严格递增
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: 配置校验失败
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+    get:
+      summary: 列出当前 Loadout 版本（租户隔离）
+      parameters:
+        - { name: tenant_id, in: query, required: false, schema: { type: string } }
+      responses:
+        '200':
+          description: 当前 head 版本列表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoadoutListResponse' }
+        '403':
+          description: 跨租户读取
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /loadouts/resolve:
+    get:
+      summary: 按维度解析当前 Loadout（缺失 404 / 歧义 409，不静默放开全量）
+      parameters:
+        - { name: tenant_id, in: query, required: false, schema: { type: string } }
+        - { name: team_id, in: query, required: false, schema: { type: string } }
+        - { name: project_id, in: query, required: false, schema: { type: string } }
+        - { name: agent_id, in: query, required: false, schema: { type: string } }
+        - { name: role, in: query, required: false, schema: { type: string } }
+        - { name: task, in: query, required: false, schema: { type: string } }
+        - { name: loadout_id, in: query, required: false, schema: { type: string } }
+        - { name: loadout_version, in: query, required: false, schema: { type: string } }
+      responses:
+        '200':
+          description: 匹配的 Loadout
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoadoutConfig' }
+        '403':
+          description: 身份/角色/租户伪造
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: 无匹配或不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: 同特定度或默认回退歧义
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /loadouts/{loadout_id}:
+    get:
+      summary: 读取指定或当前 Loadout 版本（租户隔离）
+      parameters:
+        - { name: loadout_id, in: path, required: true, schema: { type: string } }
+        - { name: tenant_id, in: query, required: false, schema: { type: string } }
+        - { name: version, in: query, required: false, schema: { type: string } }
+      responses:
+        '200':
+          description: Loadout 版本
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoadoutConfig' }
+        '403':
+          description: 跨租户读取
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Loadout 或版本不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /loadouts/{loadout_id}/versions:
+    get:
+      summary: 列出 Loadout 全部不可变版本
+      parameters:
+        - { name: loadout_id, in: path, required: true, schema: { type: string } }
+        - { name: tenant_id, in: query, required: false, schema: { type: string } }
+      responses:
+        '200':
+          description: 版本历史（升序）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoadoutVersionsResponse' }
+        '403':
+          description: 跨租户读取
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Loadout 不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
 
 # ---------------------------------------------------------------------------
 # 组件
@@ -2972,6 +3156,185 @@ components:
         deleted_versions: { type: integer }
         deleted_evidence: { type: integer }
         audit_retained: { type: boolean }
+
+    # ----- T-1239：Loadout 与召回硬预算 -----
+
+    RecallBudget:
+      type: object
+      description: 硬预算；全 0 非法（至少给出一个 max_* 硬上限）；负值非法。
+      properties:
+        max_items: { type: integer, minimum: 0 }
+        max_chars: { type: integer, minimum: 0, description: 注入正文最多 UTF-8 rune 数 }
+        max_bytes: { type: integer, minimum: 0, description: 注入正文最多 UTF-8 字节数 }
+        max_tokens: { type: integer, minimum: 0, description: 需要服务端注入真实 TokenCounter 适配器 }
+        timeout_ms: { type: integer, minimum: 0, description: 0 表示默认 10000ms }
+
+    LoadoutScope:
+      type: object
+      description: 匹配维度；tenant_id 必填，其余可选；role 比较不区分大小写。
+      properties:
+        tenant_id: { type: string }
+        team_id: { type: string }
+        agent_id: { type: string }
+        role: { type: string }
+        task: { type: string }
+        project_id: { type: string }
+
+    LoadoutCategory:
+      type: object
+      required: [name, asset_kind, priority]
+      properties:
+        name: { type: string }
+        asset_kind: { type: string, enum: [memory, skill] }
+        memory_kinds:
+          type: array
+          items: { type: string }
+          description: asset_kind=memory 时必填；类别之间不得重叠；技能类别最多一个。
+        priority: { type: integer, minimum: 0, description: 数值越大越优先 }
+        max_items: { type: integer, minimum: 0 }
+        max_chars: { type: integer, minimum: 0 }
+        max_bytes: { type: integer, minimum: 0 }
+
+    LoadoutConfig:
+      type: object
+      required: [loadout_id, version, scope, categories]
+      properties:
+        loadout_id: { type: string }
+        version: { type: string, description: 严格 semver，同 loadout_id 发布时严格递增且不可变 }
+        scope: { $ref: '#/components/schemas/LoadoutScope' }
+        is_default: { type: boolean, description: 仅无普通匹配时作为显式回退；多个默认会歧义 }
+        description: { type: string }
+        categories:
+          type: array
+          items: { $ref: '#/components/schemas/LoadoutCategory' }
+        default_budget: { $ref: '#/components/schemas/RecallBudget' }
+        max_budget: { $ref: '#/components/schemas/RecallBudget', description: 硬上限，超出时裁剪并降级 }
+        created_by: { type: string, description: 认证请求中必须与 token actor 一致 }
+        created_at: { type: string, format: date-time }
+
+    LoadoutListResponse:
+      type: object
+      properties:
+        loadouts:
+          type: array
+          items: { $ref: '#/components/schemas/LoadoutConfig' }
+
+    LoadoutVersionsResponse:
+      type: object
+      properties:
+        loadout_id: { type: string }
+        versions:
+          type: array
+          items: { $ref: '#/components/schemas/LoadoutConfig' }
+
+    BudgetRecallRequest:
+      type: object
+      required: [query]
+      properties:
+        query: { type: string }
+        tenant_id: { type: string }
+        viewer: { type: string }
+        user_id: { type: string }
+        agent_id: { type: string }
+        role: { type: string, description: 认证请求必须来自 token roles；未认证兼容路径忽略 }
+        team_id: { type: string }
+        project_id: { type: string }
+        task: { type: string }
+        include_archived: { type: boolean }
+        as_of: { type: string, format: date-time }
+        fetch_top_k: { type: integer }
+        loadout_id: { type: string }
+        loadout_version: { type: string }
+        max_items: { type: integer, minimum: 0 }
+        max_chars: { type: integer, minimum: 0 }
+        max_bytes: { type: integer, minimum: 0 }
+        max_tokens: { type: integer, minimum: 0 }
+        timeout_ms: { type: integer, minimum: 0 }
+
+    BudgetUsage:
+      type: object
+      properties:
+        items: { type: integer }
+        max_items: { type: integer }
+        remaining_items: { type: integer, description: -1 表示无限制 }
+        chars: { type: integer }
+        max_chars: { type: integer }
+        remaining_chars: { type: integer }
+        bytes: { type: integer }
+        max_bytes: { type: integer }
+        remaining_bytes: { type: integer }
+        tokens: { type: integer }
+        max_tokens: { type: integer }
+        remaining_tokens: { type: integer }
+        tokens_counted: { type: boolean }
+        tokenizer: { type: string }
+        tokenizer_version: { type: string }
+        tokenizer_basis: { type: string }
+
+    BudgetDegradation:
+      type: object
+      properties:
+        code: { type: string }
+        message: { type: string }
+        item_id: { type: string }
+
+    ContextItem:
+      type: object
+      properties:
+        kind: { type: string, enum: [memory, skill] }
+        id: { type: string }
+        version: { type: string }
+        category: { type: string }
+        priority: { type: integer }
+        score: { type: number }
+        rank: { type: integer }
+        title: { type: string }
+        text: { type: string, description: 唯一计入正文预算的注入字段 }
+        summary: { type: string }
+        layer: { type: string }
+        memory_kind: { type: string }
+        status: { type: string }
+        project_id: { type: string }
+        matched_on:
+          type: array
+          items: { type: string }
+        evidence_refs:
+          type: array
+          items: { type: string }
+        evidence_summary: { type: string }
+        trust: { type: string }
+        requires_confirmation: { type: boolean }
+        truncated: { type: boolean }
+        truncation_reason: { type: string }
+        included_runes: { type: integer }
+        included_bytes: { type: integer }
+        included_tokens: { type: integer }
+
+    BudgetRecallResponse:
+      type: object
+      properties:
+        tenant_id: { type: string }
+        query: { type: string }
+        loadout_id: { type: string }
+        loadout_version: { type: string }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ContextItem' }
+        usage: { $ref: '#/components/schemas/BudgetUsage' }
+        truncated_items: { type: integer }
+        excluded_counts:
+          type: object
+          additionalProperties: { type: integer }
+        degraded: { type: boolean }
+        degradations:
+          type: array
+          items: { $ref: '#/components/schemas/BudgetDegradation' }
+        timed_out: { type: boolean }
+        memory_candidate_count: { type: integer }
+        skill_candidate_count: { type: integer }
+        skill_excluded_by_evidence: { type: integer }
+        skill_excluded_by_governance: { type: integer }
+        ranking_primitive: { type: string }
 
 x-mcp-canvas-tools:
   default_enabled: false

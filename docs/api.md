@@ -90,6 +90,12 @@ LightMem 采用**租户隔离 + 用户可见性**双层权限模型，不依赖�
 | `POST` | `/api/v1/gdpr/cascade-delete` | 级联删除 | §7.3 |
 | `POST` | `/api/v1/gdpr/forget` | 被遗忘权 | §7.5 |
 | `POST` | `/vector/backfill` | 手动触发向量补全 | §4.2 |
+| `POST` | `/tools/memory/recall/budget` | T-1239 硬预算召回/装配（默认关闭，显式开关启用） | P2-B3 |
+| `POST` | `/loadouts` | T-1239 发布不可变 Loadout 版本（默认关闭） | P2-B3 |
+| `GET` | `/loadouts` | T-1239 列出当前 Loadout（默认关闭） | P2-B3 |
+| `GET` | `/loadouts/resolve` | T-1239 按租户/团队/Agent/角色/任务解析 Loadout（默认关闭） | P2-B3 |
+| `GET` | `/loadouts/{loadout_id}` | T-1239 读取指定/当前 Loadout 版本（默认关闭） | P2-B3 |
+| `GET` | `/loadouts/{loadout_id}/versions` | T-1239 列出 Loadout 版本历史（默认关闭） | P2-B3 |
 
 ---
 
@@ -658,15 +664,53 @@ http_request_duration_ms_bucket{le="100"} 12000
 
 ---
 
+## 召回预算与 Loadout 装配（T-1239）
+
+新能力默认**关闭**；kernel 需以 `-loadout-budget` 或 `LIMS_LOADOUT_BUDGET=1` 显式启用（开启后同时注册 `/skills*`、`/assets*`、`/loadouts*` 与 `POST /tools/memory/recall/budget`）。未开启时上述新路径返回 404，旧 `POST /tools/memory/recall` 与 `GET /search` 参数/默认输出不变。
+
+**端点**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/tools/memory/recall/budget` | 新预算召回入口：Loadout 解析 → 记忆 RRF 召回 + T-1238 治理 Skill 召回 → 硬预算装配 |
+| `POST` | `/loadouts` | 发布不可变 Loadout 版本（认证管理/治理角色，租户必须与 token 一致） |
+| `GET` | `/loadouts?tenant_id=...` | 列出当前 Loadout 版本（租户隔离） |
+| `GET` | `/loadouts/resolve?...` | 按 tenant/team/agent/role/task/project 选择器解析当前 Loadout |
+| `GET` | `/loadouts/{loadout_id}?tenant_id=...&version=...` | 读取当前或指定版本（版本不可变） |
+| `GET` | `/loadouts/{loadout_id}/versions?tenant_id=...` | 列出版本历史 |
+
+**预算字段**
+
+- `max_items`：最多条目数。
+- `max_chars`：注入正文最多 UTF-8 **rune** 数。
+- `max_bytes`：注入正文最多 UTF-8 **字节**数（实际按 rune 边界截断）。
+- `max_tokens`：需要服务端注入真实 `TokenCounter` 适配器；未注入时返回 422 `tokenizer_unavailable`，绝不把字符数改名成 token。
+- `timeout_ms`：请求内超时；超时保留已完成且已授权的条目并标 `timed_out/degraded` 与降级原因，不当完整成功。
+
+非法/负预算或没有任何硬上限返回 422 `recall_budget_invalid`。响应 `usage` 给出实际注入的 `items/chars/bytes/tokens`、各维度 `max_*` 与剩余；`items` 带稳定 `kind/id/version/category/priority/score/rank`、`truncated/truncation_reason`、`included_runes/included_bytes/included_tokens`、`evidence_refs` 等。预算计数只统计将注入的 `Text`；provenance 元数据不计入注入文本预算。
+
+**Loadout 与权限契约**
+
+- Loadout 配置按 `tenant_id + loadout_id + version` 不可变存储（semver 严格递增）；`max_budget` 为硬上限（超出时裁剪并标 `loadout_max_budget_clamped`），`is_default` 只作无普通匹配时的显式回退。
+- 匹配歧义返回 409 `loadout_ambiguous`；无匹配返回 404 `loadout_not_found`，不会静默放开全量。
+- 认证请求的 `tenant_id/user_id/agent_id` 必须与 token 一致，`role` 必须来自 token roles；伪造返回 403。未认证兼容路径忽略 `role` 查询参数，不能凭空获得角色。
+- 记忆权限/项目/时间过滤与 T-1238 Skill active/证据/权限/项目/触发过滤全部在排序与预算之前完成；预算截断不会重新装入未授权候选。
+
+详细设计、A/B 原始测量与限制见 `docs/loadout-budget.md`。
+
+---
+
 ## 错误码
 
 | 状态码 | 含义 | 场景 |
 |---|---|---|
 | 400 | Bad Request | JSON 格式错误、缺少必填参数 |
-| 404 | Not Found | 记忆 ID 不存在 |
-| 422 | Unprocessable Entity | 业务校验失败（如 tenant_id 格式错误） |
+| 403 | Forbidden | T-1239 身份/租户/角色伪造或无发布权限 |
+| 404 | Not Found | 记忆 ID / 资产不存在；T-1239 无匹配 Loadout |
+| 409 | Conflict | T-1239 Loadout 匹配歧义或版本冲突 |
+| 422 | Unprocessable Entity | 业务校验失败（如 tenant_id 格式错误、非法预算/无 tokenizer） |
 | 500 | Internal Server Error | 后端内部错误 |
-| 503 | Service Unavailable | 后端不可达、embedder 未配置、向量检索失败 |
+| 503 | Service Unavailable | 后端不可达、embedder 未配置、向量检索失败或新路由未启用/存储不可用 |
 
 **错误响应格式**
 
