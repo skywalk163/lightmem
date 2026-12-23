@@ -1250,6 +1250,259 @@ paths:
               schema:
                 $ref: '#/components/schemas/TaskCanvasError'
 
+# ========== Skill 资产（T-1237，显式启用） ==========
+
+  /skills:
+    post:
+      summary: 创建 Skill 资产版本
+      description: 需显式启用 EnableSkillRoutes；默认生命周期状态为 draft。请求体为 SkillAsset，未知字段拒绝。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillAsset'
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillAsset'
+        '400':
+          description: JSON 格式错误或未知字段
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: 认证身份与 tenant/owner 不一致或无权写入
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 资产/版本已存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Skill 校验失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    get:
+      summary: 列出当前 Skill 版本
+      parameters:
+        - name: tenant_id
+          in: query
+          schema: { type: string }
+        - name: viewer
+          in: query
+          schema: { type: string }
+        - name: project_id
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string, enum: [draft, reviewed, active, deprecated, archived] }
+      responses:
+        '200':
+          description: 按权限过滤后的当前版本列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  skills:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SkillAsset'
+                  count:
+                    type: integer
+
+  /skills/recall:
+    post:
+      summary: 显式 Skill 召回
+      description: 只返回有权限的当前 active 且未过期版本；按项目/任务/标签/关键词及边界过滤，返回候选摘要与证据引用，不自动执行步骤。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillRecallRequest'
+      responses:
+        '200':
+          description: 候选做法列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillRecallResponse'
+        '403':
+          description: 跨租户或身份不一致
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 请求校验失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /skills/{asset_id}:
+    get:
+      summary: 读取 Skill 当前或指定版本
+      parameters:
+        - name: asset_id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: tenant_id
+          in: query
+          schema: { type: string }
+        - name: viewer
+          in: query
+          schema: { type: string }
+        - name: version
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Skill 资产版本
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillAsset'
+        '403':
+          description: 无权读取
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 资产或版本不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /skills/{asset_id}/versions:
+    get:
+      summary: 列出 Skill 当前与历史版本
+      parameters:
+        - name: asset_id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: tenant_id
+          in: query
+          schema: { type: string }
+        - name: viewer
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: 版本列表（按 semver 升序）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  asset_id: { type: string }
+                  versions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SkillAsset'
+                  count: { type: integer }
+        '403':
+          description: 无权读取
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      summary: 发布 Skill 新版本
+      description: 版本正文不可变；版本号须严格大于 latest；跨版本不能修改 tenant/owner；只接受 active 或 draft。
+      parameters:
+        - name: asset_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillAsset'
+      responses:
+        '201':
+          description: 新版本已发布
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillAsset'
+        '403':
+          description: 无写权限或作用域冒充
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: 版本重复/非递增冲突
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 校验失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /skills/{asset_id}/versions/{version}:
+    get:
+      summary: 读取 Skill 指定不可变版本
+      parameters:
+        - name: asset_id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: version
+          in: path
+          required: true
+          schema: { type: string }
+        - name: tenant_id
+          in: query
+          schema: { type: string }
+        - name: viewer
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: 指定版本
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillAsset'
+        '403':
+          description: 无权读取
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: 版本不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+
 # ---------------------------------------------------------------------------
 # 组件
 # ---------------------------------------------------------------------------
@@ -2065,3 +2318,185 @@ x-mcp-canvas-tools:
       rest: "GET /task-canvas/tasks/{task_id}/view?expand=detail&node_id={node_id}"
     - name: lightmem_canvas_ref
       rest: "GET /task-canvas/tasks/{task_id}/nodes/{node_id}/ref?ref={ref}&max_bytes={n}"
+
+    # ----- Skill 资产（T-1237） -----
+
+    SkillScope:
+      type: object
+      required: [tenant_id, owner, visibility]
+      properties:
+        tenant_id: { type: string }
+        owner: { type: string }
+        project_id: { type: string }
+        roles:
+          type: array
+          items: { type: string }
+        visibility:
+          type: string
+          enum: [private, shared_user, tenant, cross_tenant, public]
+        permission:
+          type: object
+          properties:
+            owner: { type: string }
+            writers:
+              type: array
+              items: { type: string }
+            readers:
+              type: array
+              items: { type: string }
+        shared_with_tenants:
+          type: array
+          items: { type: string }
+
+    SkillTrigger:
+      type: object
+      properties:
+        keywords:
+          type: array
+          items: { type: string }
+        projects:
+          type: array
+          items: { type: string }
+        tasks:
+          type: array
+          items: { type: string }
+        tags:
+          type: array
+          items: { type: string }
+
+    SkillBoundary:
+      type: object
+      properties:
+        exclude_keywords:
+          type: array
+          items: { type: string }
+        exclude_projects:
+          type: array
+          items: { type: string }
+        require_confirmation: { type: boolean }
+        notes: { type: string }
+
+    SkillStep:
+      type: object
+      required: [order, title, instruction]
+      properties:
+        order: { type: integer }
+        title: { type: string }
+        instruction: { type: string }
+        tool: { type: string }
+
+    SkillValidationRule:
+      type: object
+      required: [id, description, kind]
+      properties:
+        id: { type: string }
+        description: { type: string }
+        kind:
+          type: string
+          enum: [contains, equals, regex, manual]
+        pattern: { type: string }
+        required: { type: boolean }
+
+    SkillEvidenceRef:
+      type: object
+      required: [kind, ref]
+      properties:
+        evidence_id: { type: string }
+        kind:
+          type: string
+          enum: [memory, task, doc, url, verification, audit]
+        ref: { type: string }
+        title: { type: string }
+        summary: { type: string }
+        digest: { type: string }
+
+    SkillAsset:
+      type: object
+      required: [asset_id, version, name, summary, scope, triggers, steps, validation_rules, evidence_refs, lifecycle_status]
+      properties:
+        asset_id: { type: string }
+        version: { type: string, description: "semver MAJOR.MINOR.PATCH" }
+        name: { type: string }
+        summary: { type: string }
+        scope:
+          $ref: '#/components/schemas/SkillScope'
+        triggers:
+          $ref: '#/components/schemas/SkillTrigger'
+        boundary:
+          $ref: '#/components/schemas/SkillBoundary'
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillStep'
+        validation_rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillValidationRule'
+        evidence_refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillEvidenceRef'
+        lifecycle_status:
+          type: string
+          enum: [draft, reviewed, active, deprecated, archived]
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        published_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+
+    SkillRecallRequest:
+      type: object
+      required: [tenant_id]
+      properties:
+        tenant_id: { type: string }
+        query: { type: string }
+        project_id: { type: string }
+        task: { type: string }
+        tags:
+          type: array
+          items: { type: string }
+        top_k: { type: integer, minimum: 0 }
+        viewer: { type: string }
+        agent_id: { type: string }
+
+    SkillRecallCandidate:
+      type: object
+      properties:
+        asset_id: { type: string }
+        version: { type: string }
+        name: { type: string }
+        summary: { type: string }
+        status: { type: string }
+        score: { type: number }
+        matched_on:
+          type: array
+          items: { type: string }
+        triggers:
+          $ref: '#/components/schemas/SkillTrigger'
+        boundary:
+          $ref: '#/components/schemas/SkillBoundary'
+        evidence_refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillEvidenceRef'
+        requires_confirmation: { type: boolean }
+        expires_at: { type: string, format: date-time }
+
+    SkillRecallResponse:
+      type: object
+      properties:
+        tenant_id: { type: string }
+        query: { type: string }
+        project_id: { type: string }
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillRecallCandidate'
+        total_considered: { type: integer }
+        excluded_by_scope: { type: integer }
+        excluded_by_status: { type: integer }
+        excluded_by_trigger: { type: integer }
+        excluded_by_expiry: { type: integer }
+        ranking_primitive: { type: string }
