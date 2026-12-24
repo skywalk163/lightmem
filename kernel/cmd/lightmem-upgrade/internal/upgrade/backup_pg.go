@@ -68,7 +68,8 @@ func (b *RealBackuper) backupPG(ctx context.Context, op *Operation, t *Target) (
 		return nil, nil, nil, fmt.Errorf("pg backup: baseline memories count failed: %w", err)
 	}
 	// 内容哨兵：对按 memory_id 排序的前 50 条做 md5 摘要（两侧比对，验证数据内容而非仅行数）。
-	const sentinelQuery = `SELECT md5(coalesce(string_agg(memory_id || ':' || data::text, '|' ORDER BY memory_id), '')) FROM (SELECT memory_id, data FROM memories ORDER BY memory_id LIMIT 50) s`
+	// 真实 memories 表的内容列是 fact（不是 data，T-1267 0.88 真机发现 schema 不匹配）；NULL 统一按空串。
+	const sentinelQuery = `SELECT md5(coalesce(string_agg(memory_id || ':' || coalesce(fact, ''), '|' ORDER BY memory_id), '')) FROM (SELECT memory_id, fact FROM memories ORDER BY memory_id LIMIT 50) s`
 	sentinel, err := cli.QueryScalar(ctx, appConn, sentinelQuery)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("pg backup: baseline sentinel digest failed: %w", err)

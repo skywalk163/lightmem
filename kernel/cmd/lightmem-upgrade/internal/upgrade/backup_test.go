@@ -450,6 +450,11 @@ func (p *fakePG) QueryScalar(ctx context.Context, c PGConn, q string) (string, e
 	case strings.Contains(q, "SELECT memory_id FROM memories ORDER BY memory_id LIMIT 1"):
 		return p.sampleID, nil
 	case strings.Contains(q, "string_agg"):
+		// 回归守卫：哨兵摘要必须查询真实 memories 表的 fact 列，不能引用不存在的 data 列
+		// （0.88 真机：ERROR: column "data" does not exist；fakePG 之前放行任意 string_agg 所以漏网）。
+		if strings.Contains(q, "data") || !strings.Contains(q, "fact") {
+			return "", fmt.Errorf("fakePG: sentinel digest query must use memories.fact (not data): %s", q)
+		}
 		if scratch {
 			return p.scrSentinel, nil
 		}
