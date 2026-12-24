@@ -290,7 +290,13 @@ func (e *Engine) runApply(ctx context.Context, opts Options, rep *Report) *Repor
 	// 4) build（隔离构建 + 暂存，不触碰用户工作树）
 	var build *BuildResult
 	err = tracker.Do(PhaseBuild, "build new binaries into staging", func() error {
-		b, berr := e.Build.Build(ctx, BuildRequest{Op: op, Target: t, Source: opts.Source, Ref: opts.Ref})
+		b, berr := e.Build.Build(ctx, BuildRequest{
+			Op:       op,
+			Target:   t,
+			Source:   opts.Source,
+			Ref:      opts.Ref,
+			BuildMCP: t.MCP != nil && t.MCP.Installed,
+		})
 		if berr != nil {
 			return berr
 		}

@@ -60,7 +60,7 @@ func (osAdminChecker) RequireAdmin() error {
 	return nil
 }
 
-// DefaultPorts 返回默认端口装配：识别/预检/预演/备份为真实实现，其余仍为 fail-closed 占位。
+// DefaultPorts 返回默认端口装配：识别/预检/预演/备份/构建/变更集/安装回退为真实实现，服务与验证仍为 fail-closed 占位。
 func DefaultPorts() Ports {
 	stub := stubBackend{}
 	return Ports{
@@ -68,9 +68,9 @@ func DefaultPorts() Ports {
 		Preflight: NewRealPreflight(),
 		Plan:      realPlanner{},
 		Backup:    NewRealBackuper(),
-		Build:     stub,
-		Changes:   stub,
-		Install:   stub,
+		Build:     NewRealBuilder(),
+		Changes:   realChangePlanner{},
+		Install:   NewRealInstaller(),
 		Service:   stub,
 		Verify:    stub,
 		Admin:     osAdminChecker{},

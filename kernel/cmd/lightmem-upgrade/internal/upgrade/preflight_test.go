@@ -9,7 +9,7 @@ import (
 )
 
 func TestRealPreflightSoloOK(t *testing.T) {
-	f := newFixture(t, fixtureOpts{backend: "sqlite"})
+	f := newFixture(t, fixtureOpts{backend: "sqlite", pidAlive: true})
 	tgt := detectTarget(t, f)
 	pf, err := NewRealPreflight().Preflight(context.Background(), tgt, Options{})
 	if err != nil {
@@ -60,10 +60,14 @@ func TestRealPreflightFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, nil, "sqlite_readable"},
+		{"service not running", func(t *testing.T, f *fixture, tgt **Target) {
+			(*tgt).Running = false
+			(*tgt).PID = 0
+		}, nil, "service_running"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t, fixtureOpts{backend: "sqlite"})
+			f := newFixture(t, fixtureOpts{backend: "sqlite", pidAlive: true})
 			tgt := detectTarget(t, f)
 			if tc.mutate != nil {
 				tc.mutate(t, f, &tgt)
@@ -135,7 +139,7 @@ func TestRealPreflightPGFailures(t *testing.T) {
 		})
 	}
 	// 正常 PG fixture + fake 全部通过。
-	f := newFixture(t, fixtureOpts{backend: "pg"})
+	f := newFixture(t, fixtureOpts{backend: "pg", pidAlive: true})
 	tgt := detectTarget(t, f)
 	pf, err := (&realPreflight{PG: newFakePG(), StatFS: defaultStatFS, MinFreeBytes: 1 << 30}).Preflight(ctx, tgt, Options{})
 	if err != nil || !pf.OK {

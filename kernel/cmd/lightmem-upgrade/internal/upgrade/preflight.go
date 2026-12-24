@@ -79,6 +79,13 @@ func (p *realPreflight) Preflight(ctx context.Context, t *Target, opts Options) 
 		add("deployment_layout", false, "missing: "+strings.Join(missing, ", "))
 	}
 
+	// 1b) 默认安全策略：只升级「已安装且已运行」的 kernel（停止的部署拒绝升级，避免猜测启动窗口）。
+	if t.Running {
+		add("service_running", true, fmt.Sprintf("lightmem kernel is running (pid=%d)", t.PID))
+	} else {
+		add("service_running", false, "lightmem kernel is not running; default policy only upgrades an installed and running deployment")
+	}
+
 	// 2) 安装目录可写（不修改任何现有文件）
 	dirs := []string{
 		filepath.Dir(t.BinaryPath),
