@@ -1,7 +1,7 @@
 # lightmem 蓝绿热替换设计与契约（第二层，2026-12-24）
 
 > 对应系列：`lightmem-safe-upgrade`（Hive 计划：`hive/docs/plans/lightmem-safe-upgrade-20261224.md`）
-> 状态：**B1 骨架已实现，未启用、未接管、未切流**。0.88 生产服务与默认直连部署未做任何修改。
+> 状态：**B1～B3 已实现（网关/控制面、单写者、切流/排空/回滚与一键升级接线）；T-1271 隔离真机验收严格零停机结论为 NO-GO**。当前默认不部署、不接管、不切生产；0.88 生产服务与默认直连部署未因验收而修改。实现/隔离验收细节与遗留问题见 `docs/plans/lightmem-bluegreen-results.md`；下面 §1～§6 保留 B1 设计原文，后续实现与真机结果见 §9～§11。
 > 适用：PostgreSQL Family 的内核二进制 **routine** 热替换；不承诺 Solo SQLite 严格零中断、首次接管零停机、网关/MCP 自身二进制升级零中断。
 
 ## 1. 目标与边界
@@ -88,9 +88,9 @@
 - `draining`：退场槽、开始时间、截止时间、在途数、是否完成、错误。
 - `last_operation_id` / `last_error` / `recent_operations` / `updated_at`。
 
-## 6. 上生产前硬门槛（B2/B3 必须完成，B1 尚未实现）
+## 6. 上生产前硬门槛（B1 阶段的设计清单；B2/B3 实现与验收状态见 §9～§11）
 
-以下约束不因为本卡完成而视为已满足；B1 只记录契约与检查位：
+以下约束不能因某张实现卡 done 就视为已满足。B1 交付时仅记录契约与检查位；后续 B2/B3 实现与 T-1271 真机结果及仍未达标项，以 §9～§11 和 `docs/plans/lightmem-bluegreen-results.md` 为准：
 
 1. **两实例不双写后台任务**：候选实例在接管前必须是明确的只读/不启后台任务模式（或可验证的维护租约保证全库单写者）。覆盖 `consolidate`、access-flush、生命周期/维护、drift/flush 等现有后台循环。不得靠文档约定，必须有代码强制 + 健康状态可观察（计划 `/healthz` 暴露 `write_mode` / `background_tasks`）。
 2. **写者所有权交接**：接管前旧 active 仍负责后台任务；交接/排空按明确顺序转移。两个候选同时抢占必须被阻止或严格只有一个合法写者；候选只读时读请求可用但无后台写入。
@@ -132,7 +132,7 @@ B1 测试覆盖：
 
 ### 未测 / 未实现边界（如实记录）
 
-- 未在 0.88 FreeBSD 真机运行；未验证真实 PostgreSQL Family 双实例与真实内核替换（B2/B3/后续验收卡）。
+- B2 交付时未在 0.88 FreeBSD 真机运行；T-1271 后续已在 0.88 隔离环境使用真实 PostgreSQL Family 克隆库、真实内核二进制与网关完成验收，见 `docs/plans/lightmem-bluegreen-results.md`。实测 handoff 窗口出现写请求 `503 E_READ_ONLY`，严格零停机仍为 **NO-GO**；未验证复制延迟/连接池隔离/实际 schema 迁移元数据。
 - 未实现流量切换、首次接管、候选只读模式、单写者后台所有权强制、PG 数据兼容门槛实现（B2/B3）。
 - 网关/MCP 自身二进制升级不在零中断承诺内。
 - 当前仅在 macOS Go 1.25 环境真实跑通上述 Go 测试；FreeBSD 构建与运行由后续卡/真机验收补齐。
@@ -273,7 +273,7 @@ B1 测试覆盖：
 
 ### 10.6 边界与未测项
 
-- 未在 0.88 FreeBSD 真机运行真实二进制；未验证真实 PostgreSQL Family 双实例/复制延迟/连接池隔离/实际 schema 迁移元数据（compat 当前为纯 Go 契约与测试夹具）。
+- B3 交付时未在 0.88 FreeBSD 真机运行真实二进制；T-1271 后续已在 0.88 隔离环境使用真实 PostgreSQL Family 克隆库、真实内核二进制与网关完成验收，见 `docs/plans/lightmem-bluegreen-results.md`。实测 handoff 窗口出现写请求 `503 E_READ_ONLY`，严格零停机仍为 **NO-GO**；未验证复制延迟/连接池隔离/实际 schema 迁移元数据（compat 当前为纯 Go 契约与测试夹具）。
 - Solo/SQLite 同机文件库受 SQLite 单写锁约束，不承诺严格零中断；首次接管固定为维护窗口；网关/MCP 自身二进制升级不纳入零中断承诺。
 - drain 超时回滚后旧 active 处于只读（writer lease 已释放），网关不自动杀进程也不自动重新授予写权，需外部重启/后续机制恢复写；`/rollback` 不自动重启已被停止的旧进程（upgrade 适配器负责启动目标）。
 - 排空保证按 HTTP 连接级在途请求跟踪，不覆盖上游自有异步后台任务（quiesce 时后台任务由内核自身停止/等待）。

@@ -8,6 +8,8 @@
 
 > **2026-12-23～24 系列更新：** 保留 Solo 默认轻量路径，新增可选的上下文卸载/任务画布、版本化 Skill 与资产治理、召回硬预算和 Loadout 装配。新路由默认关闭，既有接口的默认行为不变。详见下方「轻量升级系列」与 [升级计划](docs/plans/lightmem-upgrade-20261223.md)。
 
+> **2026-12-24 运维升级交付：** 第一层 `lightmem-upgrade` 已在 0.88 真机完成构建、备份/隔离恢复演练、受控重启与显式回滚（**有条件 GO**）。第二层可选蓝绿网关/切流代码已合入并做过隔离真机验收，但因 handoff 窗口出现写请求 `503 E_READ_ONLY`，严格零停机承诺为 **NO-GO**，当前**默认不部署、不用于生产**。完整步骤与边界见 [升级手册](docs/upgrade.md) 和[第一层验收报告](docs/plans/lightmem-safe-upgrade-results.md)、[第二层验收报告](docs/plans/lightmem-bluegreen-results.md)。
+
 > **接七个 AI 客户端时，配置写法各不相同——写错不报错，只是工具不出现。** 要接入你自己的工具链，
 > 或迁移到 family 档（PostgreSQL + pgvector），可以让我们代跑一次（付费）：
 > [quye.com/solutions.html](https://quye.com/solutions.html) · hello@quye.com ｜ 开源部分永久免费。
@@ -156,6 +158,7 @@ curl "http://localhost:8080/search?q=客户A偏好&tenant_id=t1&viewer=u1"
 | 架构设计文档 | `lightmem.md` | 完整架构设计（v2.4.1，含 v2.4 Monty 建议与 v2.4.1 收口） |
 | **档位能力矩阵** | `docs/档位能力矩阵.md` | 四档能力边界如实标注（Solo/Family/SMB/Enterprise），每格附 file:line 或实测命令支撑 |
 | **轻量升级计划** | [`docs/plans/lightmem-upgrade-20261223.md`](docs/plans/lightmem-upgrade-20261223.md) | 保留边界、任务地图、验收与系列状态；能力文档见上表 |
+| **升级与回滚手册** | [`docs/upgrade.md`](docs/upgrade.md) | 第一层一键安全重启（0.88 FreeBSD 有条件 GO）；第二层蓝绿仅实验性、NO-GO，默认不启用 |
 | 收口报告 | `.dumate/inbox/_R138_B线收口报告.md` | R138-B 任务交付报告 v5 |
 | 极简开发计划 | `.dumate/inbox/_R138_B线极简开发计划_4小时版.md` | 4 小时权重校准计划 |
 | 宣传文档 | `docs/lightmem_promo_v2.3.md` | 产品宣传文档 |
@@ -298,6 +301,9 @@ lightmem/
 │   ├── asset_*.go             # 资产目录、证据链、状态机与持久审计
 │   ├── loadout*.go            # 不可变 Loadout 配置与装配
 │   ├── recall_budget*.go      # 硬预算、TokenCounter 适配与新召回入口
+│   ├── cmd/lightmem-upgrade/  # 第一层一键升级：备份、原子安装、重启验证与回滚
+│   ├── cmd/lightmem-gateway/  # 第二层可选蓝绿网关/控制面（实验性，当前 NO-GO）
+│   ├── cmd/lightmem-kernel/writer_mode.go # 可选 writer-role 与 SIGUSR2 只读交接（默认关）
 │   ├── flush.go               # L0→L1 落库边界 FlushPlan
 │   ├── forgetting_drift.go    # 参考系漂移衰减（旁路算子）
 │   ├── displacement_edge.go   # 记忆位移边（千脑）
@@ -416,6 +422,7 @@ storage_backend: sqlite
 | P8 集合体与多后端 | Qdrant 真机后端（`backend_qdrant.go`，R17 真机联调 4/4 PASS）、节点角色（`node_role.go`）、拓扑与撤销广播（`topology.go`）、跨节点 gRPC 真实现（`node_rpc.go` + `proto/`，默认关，本地回环通过） | ✅ 已交付（R16 骨架 + R17 真机落地；PG 18.6 迁入 lims-pg jail） |
 | P9 应用包生态 | 8 包生命周期、拓扑安装、包记忆抽取、e2e 测试 | ✅ 已交付 |
 | 轻量升级系列（2026-12-23） | T-1233～T-1240：画布、Skill 治理、硬预算/Loadout、验收；T-1241 独立条件试点暂缓 | ✅ 主线已合入；新功能默认关，见上表 |
+| 安全升级与蓝绿系列（2026-12-24） | T-1261～T-1271 + T-1276～T-1278：一键安全重启、可选蓝绿网关/单写者/切流与两层真机验收 | ⚠️ 第一层 0.88 **有条件 GO**；第二层实现与隔离验证已交付，严格零停机 **NO-GO**、生产不启用 |
 
 > 北极星里程碑（roadmap 泳道三）：**已达标**，M1 零 token 覆盖率 = **1.0000**（800/800，holdout_v2 真实语料）；R16 holdout_v3 补评同样 **M1=1.0000**（840/840）
 

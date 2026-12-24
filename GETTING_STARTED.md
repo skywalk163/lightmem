@@ -233,7 +233,7 @@ sudo lightmem-upgrade apply --source /path/to/lightmem
 sudo lightmem-upgrade rollback <操作ID>
 ```
 
-要点：默认不启新能力（`--enable task-canvas,loadout-budget` 是白名单，启用前须先做 PG 真机验证）；自动回滚**不覆盖生产库/归档**；PG 备份是一致 `pg_dump` + 隔离恢复演练，Solo SQLite 是含 WAL 的一致在线快照而非单拷主文件；验证必须同时有版本（healthz 注入 commit）、`/livez`、`/readyz`、鉴权矩阵与临时哨兵。第一层是维护窗口内的「停旧→换文件→启新」，**不是**蓝绿/零停机热更新（第二层尚未实现）；Linux systemd 手工升级步骤见 `manuals/linux-setup.md` §14.1，目前未接入该一键工具真机验收。
+要点：默认不启新能力（`--enable task-canvas,loadout-budget` 是白名单，启用前须先做 PG 真机验证）；自动回滚**不覆盖生产库/归档**；PG 备份是一致 `pg_dump` + 隔离恢复演练，Solo SQLite 是含 WAL 的一致在线快照而非单拷主文件；验证必须同时有版本（healthz 注入 commit）、`/livez`、`/readyz`、鉴权矩阵与临时哨兵。第一层是维护窗口内的「停旧→换文件→启新」，**不是**蓝绿/零停机热更新。第二层的可选蓝绿网关/切流代码已经实现并在隔离环境验证，但严格零停机验收为 **NO-GO**，默认不部署、不用于生产；见 [升级手册](docs/upgrade.md) §11。0.88 第一层真机升级/回滚为**有条件 GO**，Linux systemd 手工升级步骤见 `manuals/linux-setup.md` §14.1，目前未接入该一键工具真机验收。
 
 ---
 

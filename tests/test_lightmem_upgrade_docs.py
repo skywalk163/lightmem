@@ -126,11 +126,12 @@ def test_upgrade_doc_backup_verification_rollback_and_limits_are_truthful():
     assert "不会自动删除" in text
     assert "prune" in text
 
-    # 未测/不可宣称边界：不能把第一层说成蓝绿热更新/已真机验收/有预编译包
-    for term in ("蓝绿", "尚未实现", "systemd", "预编译", "schema", "未测"):
+    # 未测/不可宣称边界：第一层已真机验收但有条件；第二层已实现但严格零停机 NO-GO
+    for term in ("蓝绿", "NO-GO", "systemd", "预编译", "schema", "未测"):
         assert term in text, f"手册缺少边界声明：{term}"
     assert "0.88 真机升级/回滚演练由 T-1267" in text
-    assert "不代表 0.88 已经完成上线验收" in text
+    assert "第一层有条件 GO" in text
+    assert "不代表 0.88 已启用第二层" in text
     # 明确否定蓝绿/热更新，而不是把「热更新」当能力宣传
     assert "不是蓝绿热更新" in text or "不是**零停机" in text or "不是蓝绿" in text
 
@@ -172,7 +173,7 @@ def test_getting_started_links_unified_runbook_and_drops_cp_and_healthz_only():
     assert "不要手工 `cp` 后就上线" in text or "不要只凭 `/healthz`" in text
     assert "不恢复数据库" in text
     assert "--enable task-canvas,loadout-budget" in text
-    assert "蓝绿" in text and "尚未实现" in text
+    assert "蓝绿" in text and "NO-GO" in text and "不用于生产" in text
     # 链接目标存在
     assert (ROOT / "docs" / "upgrade.md").is_file()
 
@@ -226,7 +227,7 @@ def test_rc_readme_links_runbook_and_documents_rc_auth_ability_contracts():
     assert "绝不自动还原数据库或归档" in text
     assert "prune" in text
     assert "不是蓝绿热更新" in text
-    assert "第二层蓝绿切流尚未实现" in text
+    assert "NO-GO" in text and "不用于生产" in text
     assert "T-1267" in text
     # 相对链接目标存在
     assert (RC_README.parent / "../../docs/upgrade.md").resolve() == UPGRADE_DOC.resolve()

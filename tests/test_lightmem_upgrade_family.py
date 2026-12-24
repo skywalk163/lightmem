@@ -264,7 +264,7 @@ def test_results_doc_records_real_evidence_and_go_no_go():
         "有条件 GO",
         "NO-GO",
         "不是蓝绿",
-        "尚未实现",
+        "第二层不属于本报告的验收范围",
         "MinIO",
         "BLOCKED",
         "data_restored=false",

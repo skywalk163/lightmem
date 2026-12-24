@@ -230,4 +230,4 @@ sudo lightmem-upgrade rollback <操作ID>                            # 只回滚
 - **rc.d 脚本体不由升级器自动改写**：`apply` 只替换 kernel/MCP 二进制并按 `--enable` 写 rc.conf；它备份 `files/rc.d/<服务>` 但不替你部署新版脚本。要获得能力键传递与 MCP auth 保留，请按本目录 `install_lims_rc_d.sh` / `install_lims_mcp_rc_d.sh` 部署新版 rc.d，并在同一维护窗口内配合升级器执行（避免旧脚本忽略能力键造成「假启用」）。
 - **重启与验证**：工具按 rc.d 语义先逆序停 MCP 后 kernel（等旧 pid 退出与端口释放），再正序启 kernel 后 MCP；用 `service <name> stop/start`，不 `kill -9`、不 `|| true`。验证包含 `/livez`、`/readyz`、`/healthz` 的 `status=ok` 与注入版本、鉴权三连、既有数据只读、临时哨兵写读删、MCP `/healthz`（含 `upstream_status`）与探上游的 `/readyz`；不能只看 `/healthz` 200。
 - **自动回滚边界**：升级失败时自动恢复旧二进制/配置/启动参数并重启验证（退出码 10），但**绝不自动还原数据库或归档**（`data_restored=false`）；回滚失败退出码 11，保留 `report.json` / `log.txt` 并人工处置。第一层没有公开 `prune` 子命令，不会自动清理旧操作目录/备份，需人工确认终态后再按操作 ID 清理。
-- **不是蓝绿热更新**：第一层会在维护窗口短暂停服；第二层蓝绿切流尚未实现。0.88 真机端到端升级/故障注入回滚证据由 T-1267 的 `docs/plans/lightmem-safe-upgrade-results.md` 记录，在 T-1267 完成前不要把本节的工具实现状态当成 0.88 已经完成上线验收。
+- **不是蓝绿热更新**：第一层会在维护窗口短暂停服。第二层可选蓝绿网关/切流已合入并有隔离真机验收，但严格零停机为 **NO-GO**、默认不部署且不用于生产；见 [升级手册](../../docs/upgrade.md) §11。0.88 第一层真机升级/回滚为**有条件 GO**（T-1267，`docs/plans/lightmem-safe-upgrade-results.md`）；不要把这当成第二层已通过，也不要忽略报告中的残留风险。

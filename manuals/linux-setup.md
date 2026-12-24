@@ -724,7 +724,7 @@ ls -ld /opt/lightmem/data /opt/lightmem/logs
 > **先读统一安全升级手册：[docs/upgrade.md](../docs/upgrade.md)。**
 > 第一层 `lightmem-upgrade plan/apply/rollback` 的真机验收目标是 FreeBSD rc.d（0.88）；它复用同一状态机但**尚未在 Linux systemd 上真机验收**，当前 Linux 仍按下面的手工流程（或等待后续 systemd 接线）执行。无论哪种方式，都**不要只凭 `/healthz` 200 或只备份主 SQLite 文件就上线**；升级必须覆盖版本、就绪、鉴权与数据哨兵，且失败/回滚默认可回到旧程序与配置（不自动恢复数据库）。
 >
-> 下文的 `systemctl` 手工流程不是蓝绿热更新：它会短暂停服，也不具备自动回滚闭环；未来第二层蓝绿网关/切流尚未实现，不应把本流程称为零停机。
+> 下文的 `systemctl` 手工流程不是蓝绿热更新：它会短暂停服，也不具备自动回滚闭环。第二层可选蓝绿网关/切流已有实验实现和隔离真机验收，但严格零停机承诺为 **NO-GO**、默认不部署且禁止用于生产；不应把本流程称为零停机。
 
 ```sh
 # 1) 先做一致数据备份与隔离恢复演练（PG 用 pg_dump；Solo SQLite 用 VACUUM INTO 并校验，含 WAL，不是只 cp 主库文件）
