@@ -46,6 +46,8 @@ lightmem-kernel -profile ../profiles/lims-solo.profile.yaml
 # 可选增量能力（默认关；仅按需加对应参数；不会自动改已有部署）
 lightmem-kernel -profile ../profiles/lims-solo.profile.yaml -task-canvas
 lightmem-kernel -profile ../profiles/lims-solo.profile.yaml -loadout-budget
+# T-1273：可选 JEPA 视觉插件（默认关；也可由 profile plugins.jepa.enabled / LIGHTMEM_PLUGIN_JEPA=1 开启）
+lightmem-kernel -profile ../profiles/lims-solo.profile.yaml -plugin-jepa -jepa-endpoint http://127.0.0.1:8080 -jepa-timeout-ms 12000
 
 # Family 模式（pgvector 后端，需配置 profile）；新治理/画布未在本轮真机验收
 lightmem-kernel -profile ../profiles/lims-family.profile.yaml
@@ -131,6 +133,9 @@ LightMem 采用**租户隔离 + 用户可见性**双层权限模型，不依赖�
 | `POST` | `/assets/{asset_id}/versions/{version}/transition`、`/trust` | 显式审核/生命周期转移或更新可信度 | Skill 资产与治理 |
 | `GET` | `/assets/{asset_id}/audit` | 查询持久审计（按角色/资产权限与租户隔离） | Skill 资产与治理 |
 | `POST` | `/assets/{asset_id}/cleanup` | 清理治理资产及版本、保留脱敏审计墓碑；不代替底层记忆 GDPR | Skill 资产与治理 |
+| `GET` | `/plugins/jepa/health` | T-1273 可选 JEPA 视觉插件：上游健康摘要（默认关闭；路径插件 section） | 可选 JEPA 视觉插件 |
+| `POST` | `/plugins/jepa/embed` | T-1273 可选 JEPA 视觉插件：图片路径/base64 → 384 维向量数组 | 可选 JEPA 视觉插件 |
+| `POST` | `/plugins/jepa/similarity` | T-1273 可选 JEPA 视觉插件：两图余弦相似度（0~1） | 可选 JEPA 视觉插件 |
 
 ---
 
@@ -745,6 +750,63 @@ http_request_duration_ms_bucket{le="100"} 12000
 
 ---
 
+## 可选 JEPA 视觉插件（T-1273）
+
+给 agent 补上**同机 JEPA 图像向量**能力：健康检查、图片 → 384 维向量、两图余弦相似度。依赖外部同机 `jepa-server`（jepa.cpp 0.5.0，HTTP，无鉴权，只绑回环），属于可选插件，**默认关闭**。
+
+**默认开关与配置**
+
+- profile YAML（schema 见 `profiles/lims.profile.schema.json` 的 `plugins.jepa`）：
+
+```yaml
+plugins:
+  jepa:
+    enabled: false          # 默认 false；关闭时不注册路由、不建 HTTP 客户端、不读端点配置
+    endpoint: http://127.0.0.1:8080
+    timeout_ms: 12000       # 1..300000
+```
+
+- 等价环境变量：`LIGHTMEM_PLUGIN_JEPA=1`（或 `true/on`；`0/false/off` 可关闭 profile 中开启的插件）、`LIGHTMEM_JEPA_ENDPOINT`、`LIGHTMEM_JEPA_TIMEOUT_MS`。
+- 等价启动参数：`-plugin-jepa`、`-jepa-endpoint`、`-jepa-timeout-ms`（显式参数覆盖环境变量与 profile）。
+- 配置合法性（仅启用时校验，非法则启动 fail-fast）：端点必须是 `http`/`https` 且带主机名；超时在 `(0, 300000ms]`。
+- 关闭时 `routeHooks` 不新增，`/plugins/jepa/*` 由 mux 直接 404，既有端点行为逐位不变。
+- **部署前提**：jepa-server 无鉴权且只绑定本机回环（`127.0.0.1:8080`），调用方与 lightmem-kernel 必须同机；跨机使用需自行通过带鉴权的反向代理或隧道转发，不要把 8080 直接暴露到网络。**回退**：把 `plugins.jepa.enabled` 改回 `false`（或取消 `-plugin-jepa` / 置 `LIGHTMEM_PLUGIN_JEPA=0`）重启即回到默认关，路由与 MCP 工具完全不出现。
+
+**端点**（自动走外层 `Logging → Metrics → Recover → TraceID → Auth → RequireIdentity` 中间件链，鉴权规则与其它业务端点一致）
+
+| 方法与路径 | 请求 | 成功响应 |
+|---|---|---|
+| `GET /plugins/jepa/health` | 无 | `200 {"status":"ok","model":"...","embed_dim":384,"backend":"CPU"}`（摘要字段；上游形状不对/缺 `status` 返回错误） |
+| `POST /plugins/jepa/embed` | `{"path":"/abs/a.png"}` 或 `{"base64":"..."}`，二选一 | `200 {"dimension":384,"encoding":"array","embedding":[384 个 JSON 数字]}`——**向量口径是 JSON 数组，不是 base64 字符串**；`path` 以二进制安全方式读文件再 base64 发上游；两字段同传或都缺返回 422 |
+| `POST /plugins/jepa/similarity` | `{"path_a":"/abs/a.png","path_b":"/abs/b.png"}` | `200 {"similarity":0.123456,"range":"0..1","metric":"cosine"}`——`dot(a,b)/(‖a‖·‖b‖)`，四舍五入 6 位并截断到 0~1（负相关按 0 计），全零向量返回 0 |
+
+上游契约：`GET /health`；`POST /v1/embeddings`，请求体 `{"input":{"b64":"..."}}`，响应 `data[0].embedding` 必须为 384 个有限数值。
+
+**错误响应**（沿用 `{"error": ..., "code": ...}` 风格，上游失败不抛裸异常/不崩进程）：
+
+| HTTP | `code` | 场景 |
+|---|---|---|
+| 400 | `jepa_bad_request` | 请求体不是合法 JSON / 超过体积上限 |
+| 404 | `jepa_disabled` | 路由已注册但运行时插件未启用（生产默认关闭时由 mux 直接 404） |
+| 422 | `jepa_validation_failed` | `path`/`base64` 校验失败、文件不存在/为空/目录、base64 非法、缺少 `path_a/path_b` |
+| 502 | `jepa_upstream_error` | 上游返回非 2xx（保留 `HTTP <状态码>` 文案） |
+| 502 | `jepa_bad_response` | 上游响应非 JSON / 缺少 `data[0].embedding` / 含 NaN/Inf / 响应过大 |
+| 502 | `jepa_dimension_mismatch` | 上游返回维度不是 384（写明期望 384 与实际值） |
+| 503 | `jepa_unreachable` | 连接失败/拒绝/读响应失败 |
+| 504 | `jepa_timeout` | 请求超过 `timeout_ms`（含客户端超时/上游处理超时） |
+
+**MCP 工具（可选）**：开启插件时通过 `kernel.RegisterJEPAMCPTools(mcpSrv)` 向 MCP 工具表追加 3 个工具（关闭时不调用 → `tools/list` 仍为默认 19 个，完全不出现）：
+
+| 工具名 | 入参 | 返回 |
+|---|---|---|
+| `lightmem_jepa_health` | 无 | 上游 `/health` JSON 文本 |
+| `lightmem_jepa_embed_image` | `path` 或 `base64`（二选一） | 紧凑 JSON：`dimension` + `encoding` + `first8`（前 8 维摘要；完整 384 维数组走 REST） |
+| `lightmem_jepa_similarity` | `path_a`、`path_b` | `{"similarity":...,"range":"0..1","metric":"cosine"}` |
+
+> 接线说明：`kernel/mcp_tools.go` 已提供 `RegisterJEPAMCPTools` 与三个工具实现（经 loopback REST 调 `/plugins/jepa/*`）；本仓库独立 MCP 进程入口 `cmd/lightmem-mcp/main.go` 不在本卡文件域，启用 JEPA 时需由集成方在 `NewMCPServer` 后按开关调用该函数。默认关闭时不调用即完全不出现。
+
+---
+
 ## 错误码
 
 | 状态码 | 含义 | 场景 |
@@ -755,7 +817,9 @@ http_request_duration_ms_bucket{le="100"} 12000
 | 409 | Conflict | T-1239 Loadout 匹配歧义或版本冲突 |
 | 422 | Unprocessable Entity | 业务校验失败（如 tenant_id 格式错误、非法预算/无 tokenizer） |
 | 500 | Internal Server Error | 后端内部错误 |
+| 502 | Bad Gateway | T-1273 JEPA 插件上游非 2xx / 响应形状错 / 向量维度不符 |
 | 503 | Service Unavailable | 后端不可达、embedder 未配置、向量检索失败或新路由未启用/存储不可用 |
+| 504 | Gateway Timeout | T-1273 JEPA 插件上游请求超时 |
 
 **错误响应格式**
 

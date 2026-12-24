@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/lightmem/kernel"
+	"github.com/lightmem/kernel/jepaplugin"
 )
 
 const (
@@ -72,6 +73,11 @@ func main() {
 	taskCanvasOn := flag.Bool("task-canvas", false, "enable optional persistent task canvas (default false; sqlite backend; refs use storage.archive.path)")
 	// T-1239：可选召回预算 + Loadout + Skill 治理路由，默认关（显式 -loadout-budget 或 LIMS_LOADOUT_BUDGET=1 才装配）。
 	loadoutBudgetOn := flag.Bool("loadout-budget", false, "enable T-1239 recall budget/loadout routes plus Skill assets/governance (default false)")
+	// T-1273：可选 JEPA 视觉插件，默认关（profile plugins.jepa.enabled / -plugin-jepa / LIGHTMEM_PLUGIN_JEPA=1 才装配）。
+	// 关闭时不读端点配置、不建客户端、不注册 /plugins/jepa/* 路由（零行为变化）。
+	pluginJEPA := flag.Bool("plugin-jepa", false, "enable optional JEPA vision plugin (default false; profile plugins.jepa.enabled or LIGHTMEM_PLUGIN_JEPA=1)")
+	jepaEndpoint := flag.String("jepa-endpoint", "", "JEPA vision plugin endpoint override (default http://127.0.0.1:8080; env LIGHTMEM_JEPA_ENDPOINT)")
+	jepaTimeoutMS := flag.Int("jepa-timeout-ms", 0, "JEPA vision plugin request timeout in milliseconds (default 12000; env LIGHTMEM_JEPA_TIMEOUT_MS)")
 	flag.Parse()
 
 	// 1) 装配 profile
@@ -80,6 +86,29 @@ func main() {
 		log.Fatalf("[boot] %v", err)
 	}
 	log.Printf("[boot] profile=%s backend=%s tier=%s", p.Profile, p.StorageBackend, p.Profile)
+
+	// 1b) T-1273：装配可选 JEPA 插件配置（profile plugins.jepa < env < 显式 flag）。
+	//     默认 enabled=false；关闭时不读取/校验端点配置（LoadConfig 提前返回）。
+	jepaCfg, jepaErr := jepaplugin.LoadConfig(*profilePath, os.Getenv)
+	if jepaErr != nil {
+		log.Fatalf("[boot] jepa plugin config: %v", jepaErr)
+	}
+	jepaFlagSet := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { jepaFlagSet[f.Name] = true })
+	if jepaFlagSet["plugin-jepa"] {
+		jepaCfg.Enabled = *pluginJEPA
+	}
+	if jepaFlagSet["jepa-endpoint"] && *jepaEndpoint != "" {
+		jepaCfg.Endpoint = *jepaEndpoint
+	}
+	if jepaFlagSet["jepa-timeout-ms"] && *jepaTimeoutMS != 0 {
+		jepaCfg.Timeout = time.Duration(*jepaTimeoutMS) * time.Millisecond
+	}
+	if jepaCfg.Enabled {
+		if err := jepaCfg.Validate(); err != nil {
+			log.Fatalf("[boot] jepa plugin config: %v", err)
+		}
+	}
 
 	if *backendOverride != "" {
 		if *backendOverride != "sqlite" {
@@ -279,6 +308,18 @@ func main() {
 		kernel.EnableLoadoutRoutes(srv, loadoutStore)
 		kernel.EnableRecallBudgetRoutes(srv, budgetSvc)
 		log.Printf("[boot] T-1239 recall budget/loadout/skill-governance routes enabled (backend=%s; token budget requires injected TokenCounter)", backend.Name())
+	}
+
+	// 5g) T-1273：可选 JEPA 视觉插件（默认关：未启用时 routeHooks 不变，既有端点零回归）。
+	//     启用后仅在 srv.Handler() 内追加 /plugins/jepa/{health,embed,similarity}；
+	//     外层 mux 的 Auth/RequireIdentity/Logging/Metrics 中间件链自动覆盖新路由。
+	if jepaCfg.Enabled {
+		if err := jepaplugin.Enable(jepaCfg); err != nil {
+			_ = backend.Close()
+			log.Fatalf("[boot] jepa plugin enable: %v", err)
+		}
+		log.Printf("[boot] T-1273 JEPA plugin enabled endpoint=%s timeout=%s",
+			jepaplugin.NormalizeEndpoint(jepaCfg.Endpoint), jepaCfg.Timeout)
 	}
 
 	// R29-T0 S0 接缝：启动自检（E 线硬化；默认关，需 -data-dir 才执行）。

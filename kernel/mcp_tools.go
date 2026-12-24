@@ -12,6 +12,7 @@ package kernel
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
@@ -468,5 +469,163 @@ func handlerHealth(rc *mcpRESTClient) mcpToolHandler {
 			}
 		}
 		return "lightmem 状态：" + strings.TrimSpace(string(raw)), nil
+	}
+}
+
+// ------------------------------------------------------------------
+// T-1273 可选 JEPA 视觉插件 MCP 工具（默认不注册：关闭时 tools/list 完全不出现）
+// ------------------------------------------------------------------
+
+// RegisterJEPAMCPTools 在 JEPA 插件启用时向 MCP 工具表追加 3 个视觉工具：
+//
+//	lightmem_jepa_health / lightmem_jepa_embed_image / lightmem_jepa_similarity
+//
+// 与既有 MCP 工具一致：只通过 loopback REST 调 /plugins/jepa/*（不直接 import 插件函数）。
+// 关闭时调用方不调用本函数 → tools/list 不出现这些工具；重复调用按名去重、幂等。
+func RegisterJEPAMCPTools(s *MCPServer) []string {
+	if s == nil {
+		return nil
+	}
+	existing := make(map[string]bool, len(s.tools))
+	for _, t := range s.tools {
+		existing[t.meta.Name] = true
+	}
+	const (
+		nameHealth     = "lightmem_jepa_health"
+		nameEmbedImage = "lightmem_jepa_embed_image"
+		nameSimilarity = "lightmem_jepa_similarity"
+	)
+	if existing[nameHealth] && existing[nameEmbedImage] && existing[nameSimilarity] {
+		return nil
+	}
+	rc := s.rest
+	if rc == nil {
+		rc = newMCPRESTClient(s.baseURL, s.timeout)
+	}
+	added := make([]mcpTool, 0, 3)
+	if !existing[nameHealth] {
+		added = append(added, mcpTool{meta: toolJEPAHealthMeta(), handle: handlerJEPAHealth(rc)})
+	}
+	if !existing[nameEmbedImage] {
+		added = append(added, mcpTool{meta: toolJEPAEmbedImageMeta(), handle: handlerJEPAEmbedImage(rc)})
+	}
+	if !existing[nameSimilarity] {
+		added = append(added, mcpTool{meta: toolJEPASimilarityMeta(), handle: handlerJEPASimilarity(rc)})
+	}
+	s.tools = append(s.tools, added...)
+	names := make([]string, 0, 3)
+	for _, t := range added {
+		names = append(names, t.meta.Name)
+	}
+	return names
+}
+
+func toolJEPAHealthMeta() MCPTool {
+	return MCPTool{
+		Name:        "lightmem_jepa_health",
+		Description: "检查 lightmem 的 JEPA 视觉插件上游服务健康状态（需服务端启用 JEPA 插件；返回 status/model/embed_dim/backend）。",
+		InputSchema: map[string]any{
+			"type":                 "object",
+			"properties":           map[string]any{},
+			"additionalProperties": false,
+		},
+	}
+}
+
+func toolJEPAEmbedImageMeta() MCPTool {
+	return MCPTool{
+		Name: "lightmem_jepa_embed_image",
+		Description: "用 JEPA 视觉模型把一张图片转成 384 维向量（需服务端启用 JEPA 插件）。" +
+			"path 与 base64 二选一；返回 dimension 与前 8 维摘要（完整 384 维数组由 REST /plugins/jepa/embed 返回）。",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"path":   map[string]any{"type": "string", "description": "本地图片文件路径（与 base64 二选一）。"},
+				"base64": map[string]any{"type": "string", "description": "图片 base64（标准编码，与 path 二选一）。"},
+			},
+			"additionalProperties": false,
+		},
+	}
+}
+
+func toolJEPASimilarityMeta() MCPTool {
+	return MCPTool{
+		Name:        "lightmem_jepa_similarity",
+		Description: "用 JEPA 图像向量计算两张本地图片的余弦相似度（0~1，需服务端启用 JEPA 插件）。",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"path_a": map[string]any{"type": "string", "description": "第一张本地图片路径。"},
+				"path_b": map[string]any{"type": "string", "description": "第二张本地图片路径。"},
+			},
+			"required":             []string{"path_a", "path_b"},
+			"additionalProperties": false,
+		},
+	}
+}
+
+func handlerJEPAHealth(rc *mcpRESTClient) mcpToolHandler {
+	return func(ctx context.Context, _ map[string]any) (string, error) {
+		result, err := rc.do(ctx, "GET", "/plugins/jepa/health", nil, nil)
+		if err != nil {
+			return "", fmt.Errorf("JEPA 健康检查失败: %w", err)
+		}
+		raw, _ := json.Marshal(result)
+		return string(raw), nil
+	}
+}
+
+func handlerJEPAEmbedImage(rc *mcpRESTClient) mcpToolHandler {
+	return func(ctx context.Context, args map[string]any) (string, error) {
+		path := strings.TrimSpace(strArg(args, "path", ""))
+		b64 := strings.TrimSpace(strArg(args, "base64", ""))
+		if path == "" && b64 == "" {
+			return "", fmt.Errorf("path 或 base64 必须提供其一")
+		}
+		if path != "" && b64 != "" {
+			return "", fmt.Errorf("path 与 base64 只能提供其一")
+		}
+		body := map[string]any{}
+		if path != "" {
+			body["path"] = path
+		} else {
+			body["base64"] = b64
+		}
+		result, err := rc.do(ctx, "POST", "/plugins/jepa/embed", nil, body)
+		if err != nil {
+			return "", fmt.Errorf("JEPA 图像嵌入失败: %w", err)
+		}
+		vec, _ := result["embedding"].([]any)
+		first := vec
+		if len(first) > 8 {
+			first = first[:8]
+		}
+		if first == nil {
+			first = []any{}
+		}
+		out := map[string]any{
+			"dimension": result["dimension"],
+			"encoding":  result["encoding"],
+			"first8":    first,
+		}
+		raw, _ := json.Marshal(out)
+		return string(raw), nil
+	}
+}
+
+func handlerJEPASimilarity(rc *mcpRESTClient) mcpToolHandler {
+	return func(ctx context.Context, args map[string]any) (string, error) {
+		a := strings.TrimSpace(strArg(args, "path_a", ""))
+		b := strings.TrimSpace(strArg(args, "path_b", ""))
+		if a == "" || b == "" {
+			return "", fmt.Errorf("path_a 与 path_b 均不能为空")
+		}
+		body := map[string]any{"path_a": a, "path_b": b}
+		result, err := rc.do(ctx, "POST", "/plugins/jepa/similarity", nil, body)
+		if err != nil {
+			return "", fmt.Errorf("JEPA 相似度计算失败: %w", err)
+		}
+		raw, _ := json.Marshal(result)
+		return string(raw), nil
 	}
 }

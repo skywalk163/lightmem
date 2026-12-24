@@ -868,6 +868,38 @@
         "mode",
         "nodes"
       ]
+    },
+    "plugins": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "可选运行时插件配置（默认全关；关闭时零行为变化、不读端点配置）。",
+      "properties": {
+        "jepa": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "T-1273 JEPA 视觉向量插件（默认 enabled=false）。",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否启用 JEPA 视觉插件；默认 false。"
+            },
+            "endpoint": {
+              "type": "string",
+              "format": "uri",
+              "default": "http://127.0.0.1:8080",
+              "description": "同机 jepa-server 地址（http/https）。仅在 enabled=true 时读取并校验。"
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 300000,
+              "default": 12000,
+              "description": "JEPA 请求超时毫秒（默认 12000，合法范围 1..300000）。"
+            }
+          }
+        }
+      }
     }
   },
   "allOf": [
