@@ -344,9 +344,9 @@ func TestInstallRejectsBadChangeSets(t *testing.T) {
 	if err := NewRealInstaller().Install(ctx, rig.op, rig.tgt, rig.build, &ChangeSet{NoChanges: true}); err == nil {
 		t.Fatalf("expected rejection for no-op change set")
 	}
-	// 未支持的 kind（尚未实现的配置变更为 fail-closed）。
+	// 未支持的 kind（rc.d 脚本变更尚未实现）为 fail-closed。
 	badKind := *rig.cs
-	badKind.Changes = []InstallChange{{Path: rig.tgt.RcConfPath, Kind: "rc.conf", OldSHA256: rig.tgt.Digest.BinarySHA256, NewSHA256: rig.build.Kernel.SHA256}}
+	badKind.Changes = []InstallChange{{Path: rig.tgt.RcScriptPath, Kind: "rc.d", OldSHA256: rig.tgt.Digest.BinarySHA256, NewSHA256: rig.build.Kernel.SHA256}}
 	if err := NewRealInstaller().Install(ctx, rig.op, rig.tgt, rig.build, &badKind); err == nil || !strings.Contains(err.Error(), "not supported") {
 		t.Fatalf("expected unsupported kind rejection, got %v", err)
 	}

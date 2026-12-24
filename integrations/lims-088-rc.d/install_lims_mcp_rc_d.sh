@@ -18,6 +18,10 @@
 #   sudo sh install_lims_mcp_rc_d.sh --src ... --require-auth yes
 #   sudo sh install_lims_mcp_rc_d.sh --src ... --no-start
 #
+# --require-auth 只在显式给出时改写 lightmem_mcp_require_auth；未给出时保留既有值
+# （绝不把已有 YES 写回 NO）。既有 token 表/rest-base/端口/日志/pidfile 同样只在
+# 显式传参时更新，不覆盖用户配置与凭据。
+#
 # 重要（沿用 lightmem 的纪律）：
 #   本脚本**不以 root 编译**。0.88 无外网，Go 依赖只能命中 module cache，而
 #   `sudo` 会重置环境丢掉 workbuddy 的 GOPATH/GOMODCACHE，root 下编译必然超时。
@@ -37,7 +41,9 @@ SVC_USER=workbuddy
 LOG=/var/log/lightmem-mcp.log
 PIDFILE=/var/run/lightmem/lightmem-mcp.pid
 TOKENS_FILE=""
-REQUIRE_AUTH="NO"
+# 空 = 未显式请求，保留 rc.conf 既有 lightmem_mcp_require_auth（绝不写回 NO）。
+REQUIRE_AUTH=""
+REQUIRE_AUTH_SET=0
 DO_START=1
 BINARY=""
 
@@ -48,7 +54,7 @@ while [ $# -gt 0 ]; do
         --port)         PORT="$2"; shift 2 ;;
         --rest-base)    REST_BASE="$2"; shift 2 ;;
         --tokens-file)  TOKENS_FILE="$2"; shift 2 ;;
-        --require-auth) REQUIRE_AUTH="$2"; shift 2 ;;
+        --require-auth) REQUIRE_AUTH="$2"; REQUIRE_AUTH_SET=1; shift 2 ;;
         --user)         SVC_USER="$2"; shift 2 ;;
         --binary)       BINARY="$2"; shift 2 ;;
         --no-start)     DO_START=0; shift ;;
@@ -59,6 +65,15 @@ done
 
 [ "$(id -u)" -eq 0 ] || { echo "请以 root 运行（sudo sh $0）" >&2; exit 1; }
 [ -d "$SRC/kernel" ] || { echo "构建树不存在或不是 lightmem 仓库：$SRC" >&2; exit 1; }
+
+# --require-auth 只接受 yes/no（大小写不敏感），规范化后再写入；未显式给出则保持既有配置。
+if [ "$REQUIRE_AUTH_SET" -eq 1 ]; then
+    case "$REQUIRE_AUTH" in
+        [Yy][Ee][Ss]|1|[Tt][Rr][Uu][Ee]) REQUIRE_AUTH="YES" ;;
+        [Nn][Oo]|0|[Ff][Aa][Ll][Ss][Ee]) REQUIRE_AUTH="NO" ;;
+        *) echo "--require-auth 只接受 yes/no（收到：$REQUIRE_AUTH）" >&2; exit 2 ;;
+    esac
+fi
 
 say() { printf '==> %s\n' "$*"; }
 
@@ -112,13 +127,19 @@ else
     fi
 fi
 
-# 记录来源 commit 与端口
+# 记录来源 commit 与端口（require_auth 记录**实际生效值**：显式给参取该值，否则沿用 rc.conf 既有值）
+if [ "$REQUIRE_AUTH_SET" -eq 1 ]; then
+    _effective_auth="$REQUIRE_AUTH"
+else
+    _effective_auth="$(sysrc -n lightmem_mcp_require_auth 2>/dev/null || true)"
+    [ -n "$_effective_auth" ] || _effective_auth="NO"
+fi
 {
     echo "installed_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
     echo "source_commit=$(cd "$SRC" && git rev-parse HEAD 2>/dev/null || echo unknown)"
     echo "mcp_port=$PORT"
     echo "rest_base=$REST_BASE"
-    echo "require_auth=$REQUIRE_AUTH"
+    echo "require_auth=$_effective_auth"
 } > "$PREFIX/VERSION.mcp"
 chmod 644 "$PREFIX/VERSION.mcp"
 
@@ -136,7 +157,10 @@ sysrc lightmem_mcp_user="$SVC_USER"         >/dev/null
 sysrc lightmem_mcp_listen=":$PORT"          >/dev/null
 sysrc lightmem_mcp_rest_base="$REST_BASE"   >/dev/null
 sysrc lightmem_mcp_tokens_file="$PREFIX/agent-tokens.json" >/dev/null
-sysrc lightmem_mcp_require_auth="$REQUIRE_AUTH"            >/dev/null
+# 未显式 --require-auth：保留既有 lightmem_mcp_require_auth（绝不写回 NO）。
+if [ "$REQUIRE_AUTH_SET" -eq 1 ]; then
+    sysrc lightmem_mcp_require_auth="$REQUIRE_AUTH" >/dev/null
+fi
 sysrc lightmem_mcp_log="$LOG"               >/dev/null
 sysrc lightmem_mcp_pidfile="$PIDFILE"       >/dev/null
 for k in lightmem_mcp_enable lightmem_mcp_chdir lightmem_mcp_user lightmem_mcp_listen \

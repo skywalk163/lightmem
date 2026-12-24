@@ -31,6 +31,8 @@
 #   lightmem_restart_delay="5"       # R29-A：崩溃后重启延迟秒数（daemon -R）
 #   lightmem_restart_count="24"      # R29-A：最多重启次数（daemon -C；用尽后
 #                                    # daemon 自行退出 → 服务真下线，防无限刷屏）
+#   lightmem_task_canvas="NO"        # 可选能力（白名单）：YES/1/true → 追加 -task-canvas（默认关）
+#   lightmem_loadout_budget="NO"     # 可选能力（白名单）：YES/1/true → 追加 -loadout-budget（默认关）
 #
 # 设计说明：
 #   1. 默认走 **pgvector 档**（持久化）。Solo/SQLite 档自 R19-B 起为**真实磁盘
@@ -83,6 +85,9 @@ load_rc_config $name
 : ${lightmem_restart_count:="24"}
 # R21 T3：agent token 表（供 AuthMiddleware 鉴权）。文件不存在 → 不注入 → 透传态。
 : ${lightmem_tokens_file:="${lightmem_chdir}/agent-tokens.json"}
+# 受支持的升级能力开关（白名单，默认关闭；rc.d 只映射固定 flag，不做任意字符串拼接）。
+: ${lightmem_task_canvas:="NO"}
+: ${lightmem_loadout_budget:="NO"}
 
 # --- 用户与 HOME -----------------------------------------------------------
 # 不要给 daemon(8) 传 -u：当 ${name}_user 被设置时，rc.subr 自己已经通过
@@ -132,6 +137,14 @@ lightmem_sup_title_prefix="daemon: ${lightmem_sup_title}["
 
 lightmem_group() {
     id -g "${lightmem_user}" 2>/dev/null || echo wheel
+}
+
+# lightmem_truthy：只认 YES/1/TRUE（大小写不敏感）为真；其它任意字符串（含注入尝试）一律为假。
+lightmem_truthy() {
+    case "${1:-}" in
+        [Yy][Ee][Ss]|1|[Tt][Rr][Uu][Ee]) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 lightmem_precmd() {
@@ -330,25 +343,31 @@ lightmem_start() {
     fi
     # -u 必须显式给：自定义 start_cmd 走的是 rc.subr 的 *_cmd 分支，
     # 不会套用 ${name}_user 的 su 包装，否则服务会以 root 身份运行。
+    # 启动参数用位置参数逐个拼装：只追加受支持能力对应的固定 flag（白名单），
+    # 不把 rc.conf 的值拼进命令行，避免任意字符串/命令注入；默认关闭与旧部署完全一致。
+    set -- "${lightmem_binary}" \
+        -profile "${lightmem_profile}" \
+        -listen "${lightmem_listen}" \
+        -embedder "${lightmem_embedder}"
+    if lightmem_truthy "${lightmem_task_canvas}"; then
+        set -- "$@" -task-canvas
+    fi
+    if lightmem_truthy "${lightmem_loadout_budget}"; then
+        set -- "$@" -loadout-budget
+    fi
     if [ -n "${_tokens}" ]; then
         /usr/sbin/daemon -f -H -R "${lightmem_restart_delay}" -C "${lightmem_restart_count}" \
             -t "${lightmem_sup_title}" \
             -u "${lightmem_user}" -P "${pidfile}" -o "${lightmem_log}" \
             env "HOME=${lightmem_home}" \
                 "LIMS_AGENT_TOKENS=${_tokens}" \
-            "${lightmem_binary}" \
-            -profile "${lightmem_profile}" \
-            -listen "${lightmem_listen}" \
-            -embedder "${lightmem_embedder}" &
+            "$@" &
     else
         /usr/sbin/daemon -f -H -R "${lightmem_restart_delay}" -C "${lightmem_restart_count}" \
             -t "${lightmem_sup_title}" \
             -u "${lightmem_user}" -P "${pidfile}" -o "${lightmem_log}" \
             env "HOME=${lightmem_home}" \
-            "${lightmem_binary}" \
-            -profile "${lightmem_profile}" \
-            -listen "${lightmem_listen}" \
-            -embedder "${lightmem_embedder}" &
+            "$@" &
     fi
     _i=0
     while [ "${_i}" -lt "${lightmem_start_wait}" ]; do

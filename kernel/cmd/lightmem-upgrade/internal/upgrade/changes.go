@@ -97,6 +97,47 @@ func (realChangePlanner) PlanChanges(ctx context.Context, t *Target, b *BuildRes
 		cs.ServicesToRestart = append(cs.ServicesToRestart, t.ServiceName)
 	}
 
+	// 1b) 受控能力开关（--enable 白名单）：只写受支持的 rc.conf 键；
+	//     未显式请求时绝不改动 rc.conf；已启用的能力不重复写。
+	requested, verr := ValidateEnable(opts.Enable)
+	if verr != nil {
+		return nil, fmt.Errorf("plan changes: %w", verr)
+	}
+	if len(requested) > 0 {
+		wantAbilities := desiredAbilities(t.Abilities, requested)
+		if !sameStringSet(wantAbilities, t.Abilities) {
+			newRC, rcChanged, rerr := rcConfWithAbilities(t.RcConfPath, rcConfLocalPath(t), wantAbilities)
+			if rerr != nil {
+				return nil, fmt.Errorf("plan changes: enable abilities: %w", rerr)
+			}
+			if rcChanged {
+				oldSha, _, serr := SHA256File(t.RcConfPath)
+				if serr != nil {
+					return nil, fmt.Errorf("plan changes: checksum rc.conf: %w", serr)
+				}
+				newSha := SHA256Bytes(newRC)
+				if oldSha != newSha {
+					cs.Changes = append(cs.Changes, InstallChange{
+						Path:      t.RcConfPath,
+						Kind:      "rc.conf",
+						OldSHA256: oldSha,
+						NewSHA256: newSha,
+						Detail:    "enable rc.conf managed abilities: " + strings.Join(addedAbilities(t.Abilities, wantAbilities), ","),
+					})
+					if t.ServiceName != "" && !containsString(cs.ServicesToRestart, t.ServiceName) {
+						cs.ServicesToRestart = append(cs.ServicesToRestart, t.ServiceName)
+					}
+				}
+			}
+			newD.Abilities = sortedCopy(wantAbilities)
+			dig, derr := rcConfDigestWithAbilities(t, wantAbilities)
+			if derr != nil {
+				return nil, fmt.Errorf("plan changes: rc.conf digest: %w", derr)
+			}
+			newD.RcConfManagedSHA256 = dig
+		}
+	}
+
 	// 2) MCP：只在已安装、当前运行且二进制确实变化时纳入；否则明确跳过。
 	var notes []string
 	if t.MCP != nil && t.MCP.Installed && b.MCP != nil {
@@ -147,4 +188,13 @@ func joinChangePaths(changes []InstallChange) string {
 		s += c.Path
 	}
 	return s
+}
+
+func containsString(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
 }

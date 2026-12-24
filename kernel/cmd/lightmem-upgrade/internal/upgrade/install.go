@@ -150,7 +150,7 @@ func stagedSourceForChange(t *Target, b *BuildResult, c InstallChange) (string, 
 		}
 		return "", fmt.Errorf("change path %s does not match any staged binary", c.Path)
 	default:
-		return "", fmt.Errorf("change kind %q is not supported by this installer (known: binary)", c.Kind)
+		return "", fmt.Errorf("change kind %q has no staged build artifact (known: binary)", c.Kind)
 	}
 }
 
@@ -275,26 +275,27 @@ func (in *realInstaller) Install(ctx context.Context, op *Operation, t *Target, 
 		gid  int
 	}
 	plan := make([]replacement, 0, len(cs.Changes))
+	var stagedTemps []string
+	defer func() {
+		for _, p := range stagedTemps {
+			_ = os.Remove(p)
+		}
+	}()
 	for _, ch := range cs.Changes {
-		src, err := stagedSourceForChange(t, b, ch)
-		if err != nil {
-			return fmt.Errorf("install: %w", err)
-		}
-		sha, size, err := SHA256File(src)
-		if err != nil {
-			return fmt.Errorf("install: staged artifact for %s unreadable: %w", ch.Path, err)
-		}
-		if sha != ch.NewSHA256 {
-			return fmt.Errorf("install: staged artifact checksum mismatch for %s (want %s got %s)", ch.Path, shortDigest(ch.NewSHA256), shortDigest(sha))
-		}
-		if ch.Kind == "binary" {
-			if size == 0 {
-				return fmt.Errorf("install: staged binary for %s is empty", ch.Path)
+		// A) 变更类型与路径边界（未知 kind 一律 fail-closed）。
+		switch ch.Kind {
+		case "binary":
+			if _, err := stagedSourceForChange(t, b, ch); err != nil {
+				return fmt.Errorf("install: %w", err)
 			}
-			if err := checkELFArch(src, hostGOARCH()); err != nil {
-				return fmt.Errorf("install: staged binary for %s arch check failed: %w", ch.Path, err)
+		case "rc.conf":
+			if t.RcConfPath == "" || filepath.Clean(ch.Path) != filepath.Clean(t.RcConfPath) {
+				return fmt.Errorf("install: rc.conf change path %s does not match target rc.conf %q", ch.Path, t.RcConfPath)
 			}
+		default:
+			return fmt.Errorf("install: change kind %q is not supported by this installer (known: binary, rc.conf)", ch.Kind)
 		}
+		// B) 当前安装状态必须仍等于记录的旧校验和（防止重复/并发覆盖）。
 		fi, statErr := os.Stat(ch.Path)
 		curSha, _, shaErr := SHA256File(ch.Path)
 		switch {
@@ -308,6 +309,50 @@ func (in *realInstaller) Install(ctx context.Context, op *Operation, t *Target, 
 			return fmt.Errorf("install: cannot checksum current %s: %w", ch.Path, shaErr)
 		case curSha != ch.OldSHA256:
 			return fmt.Errorf("install: installed state changed for %s (now %s, expected old %s); refusing overwrite (duplicate or concurrent install?)", ch.Path, shortDigest(curSha), shortDigest(ch.OldSHA256))
+		}
+		// C) 准备暂存源并校验新校验和。
+		var src string
+		switch ch.Kind {
+		case "binary":
+			var serr error
+			src, serr = stagedSourceForChange(t, b, ch)
+			if serr != nil {
+				return fmt.Errorf("install: %w", serr)
+			}
+			sha, size, err := SHA256File(src)
+			if err != nil {
+				return fmt.Errorf("install: staged artifact for %s unreadable: %w", ch.Path, err)
+			}
+			if sha != ch.NewSHA256 {
+				return fmt.Errorf("install: staged artifact checksum mismatch for %s (want %s got %s)", ch.Path, shortDigest(ch.NewSHA256), shortDigest(sha))
+			}
+			if size == 0 {
+				return fmt.Errorf("install: staged binary for %s is empty", ch.Path)
+			}
+			if err := checkELFArch(src, hostGOARCH()); err != nil {
+				return fmt.Errorf("install: staged binary for %s arch check failed: %w", ch.Path, err)
+			}
+		case "rc.conf":
+			// 在已核对旧校验和的当前内容上重新计算受控最小改写，并与变更集的新校验和比对。
+			data, changed, rerr := rcConfWithAbilities(ch.Path, rcConfLocalPath(t), cs.New.Abilities)
+			if rerr != nil {
+				return fmt.Errorf("install: rc.conf: %w", rerr)
+			}
+			if !changed {
+				return fmt.Errorf("install: rc.conf already has requested abilities; change set is stale")
+			}
+			if got := SHA256Bytes(data); got != ch.NewSHA256 {
+				return fmt.Errorf("install: rc.conf rewritten content checksum mismatch (want %s got %s); change set is stale", shortDigest(ch.NewSHA256), shortDigest(got))
+			}
+			stagingDir := filepath.Join(op.Dir, "staging")
+			if err := EnsurePrivateDir(stagingDir); err != nil {
+				return fmt.Errorf("install: create staging dir: %w", err)
+			}
+			src = filepath.Join(stagingDir, "rc.conf.next")
+			if err := WriteFileAtomic(src, data, 0o600, -1, -1); err != nil {
+				return fmt.Errorf("install: stage rc.conf: %w", err)
+			}
+			stagedTemps = append(stagedTemps, src)
 		}
 		perm := os.FileMode(0o644)
 		var uid, gid = -1, -1

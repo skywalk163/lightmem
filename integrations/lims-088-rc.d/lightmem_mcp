@@ -56,6 +56,8 @@ load_rc_config $name
 : ${lightmem_mcp_rest_base:="http://127.0.0.1:18443"}
 : ${lightmem_mcp_tokens_file:="${lightmem_mcp_chdir}/agent-tokens.json"}
 : ${lightmem_mcp_require_auth:="NO"}
+# 注意：require_auth 是运维显式设置；安装/升级入口未显式请求时**不得**把它写回 NO。
+# 设成 YES 但 token 表缺失时仍显式传 LIMS_REQUIRE_AUTH=1（fail-closed，不静默降级为透传）。
 : ${lightmem_mcp_log:="/var/log/lightmem-mcp.log"}
 : ${lightmem_mcp_pidfile:="/var/run/lightmem/lightmem-mcp.pid"}
 : ${lightmem_mcp_upstream_wait:="30"}
@@ -118,7 +120,7 @@ lightmem_mcp_start() {
     fi
     _reqauth=""
     case "${lightmem_mcp_require_auth}" in
-        [Yy][Ee][Ss]|1|true) _reqauth=1 ;;
+        [Yy][Ee][Ss]|1|[Tt][Rr][Uu][Ee]) _reqauth=1 ;;
     esac
 
     # -f 先切断继承的 fd；-u 显式降权；-o 写日志。
@@ -137,6 +139,7 @@ lightmem_mcp_start() {
         /usr/sbin/daemon -f -H -R "${lightmem_mcp_restart_delay}" -C "${lightmem_mcp_restart_count}" \
             -u "${lightmem_mcp_user}" -P "${pidfile}" -o "${lightmem_mcp_log}" \
             env "HOME=${lightmem_mcp_home}" \
+                ${_reqauth:+"LIMS_REQUIRE_AUTH=${_reqauth}"} \
             "${lightmem_mcp_binary}" \
             -transport http \
             -listen "${lightmem_mcp_listen}" \
