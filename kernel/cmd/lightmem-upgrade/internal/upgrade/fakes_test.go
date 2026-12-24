@@ -41,6 +41,9 @@ type fakePorts struct {
 	startErr        error
 	verifyQueue     []*Verification
 	verifyErr       error
+
+	// extraServices（测试注入）：覆盖变更集里的 ServicesToRestart，用于验证多服务重启顺序。
+	extraServices []string
 }
 
 func defaultTarget(root string) *Target {
@@ -213,6 +216,9 @@ func (f *fakePorts) PlanChanges(ctx context.Context, t *Target, b *BuildResult, 
 			Backend:       t.Backend,
 			DataIdentity:  t.Digest.DataIdentity,
 		},
+	}
+	if len(f.extraServices) > 0 {
+		cs.ServicesToRestart = append([]string(nil), f.extraServices...)
 	}
 	return cs, nil
 }

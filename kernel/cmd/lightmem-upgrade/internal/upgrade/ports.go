@@ -84,7 +84,9 @@ type ServiceManager interface {
 type VerifyRequest struct {
 	Target             *Target
 	ExpectVersion      string
+	ExpectBinarySHA256 string
 	ExpectDataIdentity string
+	OperationID        string // 用于生成唯一临时哨兵 ID（不含凭据）
 	Mode               string // "new" | "rollback"
 	Services           []string
 	ExpectAbilities    []string

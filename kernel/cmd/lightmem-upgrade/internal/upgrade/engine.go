@@ -365,12 +365,15 @@ func (e *Engine) runApply(ctx context.Context, opts Options, rep *Report) *Repor
 		return rep
 	}
 
-	// 7) restart（按 rc.d 语义启停受影响服务）
+	// 7) restart（按 rc.d 语义启停受影响服务：先逆序停（MCP 先于 kernel），等退出后再正序启（kernel 先于 MCP））
 	err = tracker.Do(PhaseRestart, "restart affected services", func() error {
-		for _, svc := range services {
+		for i := len(services) - 1; i >= 0; i-- {
+			svc := services[i]
 			if serr := e.Service.Stop(ctx, t, svc); serr != nil {
 				return fmt.Errorf("stop %s: %w", svc, serr)
 			}
+		}
+		for _, svc := range services {
 			if serr := e.Service.Start(ctx, t, svc); serr != nil {
 				return fmt.Errorf("start %s: %w", svc, serr)
 			}
@@ -388,7 +391,9 @@ func (e *Engine) runApply(ctx context.Context, opts Options, rep *Report) *Repor
 		v, verr := e.Verify.Verify(ctx, VerifyRequest{
 			Target:             t,
 			ExpectVersion:      cs.New.Version,
+			ExpectBinarySHA256: cs.New.BinarySHA256,
 			ExpectDataIdentity: cs.New.DataIdentity,
+			OperationID:        op.ID,
 			Mode:               "new",
 			Services:           services,
 			ExpectAbilities:    cs.New.Abilities,
@@ -425,7 +430,8 @@ func (e *Engine) rollbackAfterFailure(ctx context.Context, op *Operation, rep *R
 	}
 	op.Logf("failure: %s -> starting automatic rollback (program/config only, data untouched)", rb.Reason)
 	var problems []string
-	for _, svc := range services {
+	for i := len(services) - 1; i >= 0; i-- {
+		svc := services[i]
 		if err := e.Service.Stop(ctx, t, svc); err != nil {
 			problems = append(problems, fmt.Sprintf("stop %s: %v", svc, err))
 		}
@@ -481,7 +487,9 @@ func (e *Engine) verifyAfterRollback(ctx context.Context, t *Target, m *Manifest
 	v, err := e.Verify.Verify(ctx, VerifyRequest{
 		Target:             t,
 		ExpectVersion:      m.Old.Version,
+		ExpectBinarySHA256: m.Old.BinarySHA256,
 		ExpectDataIdentity: m.Old.DataIdentity,
+		OperationID:        m.OperationID,
 		Mode:               "rollback",
 		Services:           services,
 		ExpectAbilities:    m.Old.Abilities,
@@ -578,7 +586,8 @@ func (e *Engine) runRollback(ctx context.Context, opts Options, rep *Report) *Re
 	if err := e.Install.CheckRestore(ctx, op, t, m); err != nil {
 		problems = append(problems, fmt.Sprintf("check restore: %v", err))
 	} else {
-		for _, svc := range services {
+		for i := len(services) - 1; i >= 0; i-- {
+			svc := services[i]
 			if serr := e.Service.Stop(ctx, t, svc); serr != nil {
 				problems = append(problems, fmt.Sprintf("stop %s: %v", svc, serr))
 			}

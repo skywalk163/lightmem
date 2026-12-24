@@ -243,6 +243,7 @@ type MCPTarget struct {
 	RcScriptPath  string `json:"rc_script_path,omitempty"`
 	RcScriptSHA   string `json:"rc_script_sha256,omitempty"`
 	Listen        string `json:"listen,omitempty"`
+	PIDFile       string `json:"pidfile,omitempty"`
 	RestBase      string `json:"rest_base,omitempty"`
 	RequireAuth   bool   `json:"require_auth,omitempty"`
 	RequireAuthIn string `json:"require_auth_raw,omitempty"`
