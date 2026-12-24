@@ -26,21 +26,21 @@ type fakePorts struct {
 
 	targetFn func(root string) *Target
 
-	detectErr error
-	preflight *PreflightResult
-	planErr   error
-	backupErr error
-	buildErr  error
-	buildRes  *BuildResult
-	changesErr error
-	noChanges  bool
-	installErr error
+	detectErr       error
+	preflight       *PreflightResult
+	planErr         error
+	backupErr       error
+	buildErr        error
+	buildRes        *BuildResult
+	changesErr      error
+	noChanges       bool
+	installErr      error
 	checkRestoreErr error
-	restoreErr error
-	stopErr    error
-	startErr   error
-	verifyQueue []*Verification
-	verifyErr   error
+	restoreErr      error
+	stopErr         error
+	startErr        error
+	verifyQueue     []*Verification
+	verifyErr       error
 }
 
 func defaultTarget(root string) *Target {
@@ -69,15 +69,15 @@ func defaultTarget(root string) *Target {
 		RcConfPath:   filepath.Join(root, "etc/rc.conf"),
 		RcScriptPath: filepath.Join(root, "usr/local/etc/rc.d/lightmem"),
 		Digest: StateDigest{
-			Version:       "old-version",
-			BinaryPath:    filepath.Join(prefix, "lightmem-kernel"),
-			BinarySHA256:  testOldSHA,
-			BinarySize:    1234,
-			BinaryMode:    "0755",
-			ProfilePath:   filepath.Join(prefix, "profiles", "lims-family.profile.yaml"),
-			Listen:        ":18443",
-			Backend:       "pgvector",
-			DataIdentity:  "pg:10.0.10.10:5432/lims_dsh:oid=1001",
+			Version:      "old-version",
+			BinaryPath:   filepath.Join(prefix, "lightmem-kernel"),
+			BinarySHA256: testOldSHA,
+			BinarySize:   1234,
+			BinaryMode:   "0755",
+			ProfilePath:  filepath.Join(prefix, "profiles", "lims-family.profile.yaml"),
+			Listen:       ":18443",
+			Backend:      "pgvector",
+			DataIdentity: "pg:10.0.10.10:5432/lims_dsh:oid=1001",
 		},
 	}
 	return t

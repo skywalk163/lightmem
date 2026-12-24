@@ -82,12 +82,12 @@ type ServiceManager interface {
 
 // VerifyRequest 是重启后验证（或回滚后验证）的输入。
 type VerifyRequest struct {
-	Target              *Target
-	ExpectVersion       string
-	ExpectDataIdentity  string
-	Mode                string // "new" | "rollback"
-	Services            []string
-	ExpectAbilities     []string
+	Target             *Target
+	ExpectVersion      string
+	ExpectDataIdentity string
+	Mode               string // "new" | "rollback"
+	Services           []string
+	ExpectAbilities    []string
 }
 
 // Verifier 做健康/版本/鉴权/只读哨兵校验。

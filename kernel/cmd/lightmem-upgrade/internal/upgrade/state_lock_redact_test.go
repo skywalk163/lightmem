@@ -78,9 +78,9 @@ func TestTrackerNoopThenRollbackReplacementValid(t *testing.T) {
 
 func TestValidatePhaseSequenceRejectsBadSequences(t *testing.T) {
 	cases := map[string][]PhaseRecord{
-		"empty":     nil,
-		"no first":  {{Phase: PhasePlan, Status: PhaseOK}},
-		"dup":       {{Phase: PhasePreflight, Status: PhaseOK}, {Phase: PhasePreflight, Status: PhaseOK}},
+		"empty":    nil,
+		"no first": {{Phase: PhasePlan, Status: PhaseOK}},
+		"dup":      {{Phase: PhasePreflight, Status: PhaseOK}, {Phase: PhasePreflight, Status: PhaseOK}},
 		"after fail": {
 			{Phase: PhasePreflight, Status: PhaseOK},
 			{Phase: PhasePlan, Status: PhaseFailed},

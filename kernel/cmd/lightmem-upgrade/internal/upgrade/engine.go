@@ -90,14 +90,19 @@ func (e *Engine) reject(rep *Report, err error) *Report {
 }
 
 func (e *Engine) rememberSecrets(t *Target) {
-	if t == nil || t.PG == nil {
+	if t == nil {
 		return
 	}
-	if t.PG.Password != "" {
-		e.Redactor.AddSecret(t.PG.Password)
+	if t.PG != nil {
+		if t.PG.Password != "" {
+			e.Redactor.AddSecret(t.PG.Password)
+		}
+		if t.PG.SuperPassword != "" {
+			e.Redactor.AddSecret(t.PG.SuperPassword)
+		}
 	}
-	if t.PG.SuperPassword != "" {
-		e.Redactor.AddSecret(t.PG.SuperPassword)
+	for _, tok := range t.TokenValues {
+		e.Redactor.AddSecret(tok)
 	}
 }
 
@@ -270,6 +275,10 @@ func (e *Engine) runApply(ctx context.Context, opts Options, rep *Report) *Repor
 		}
 		m.Backups = br
 		rep.Backups = br
+		// 备份后立即重新校验校验和/大小/恢复演练记录，不通过就停在构建之前。
+		if verr := e.Backup.VerifyBackup(ctx, op, m); verr != nil {
+			return verr
+		}
 		return nil
 	})
 	save()

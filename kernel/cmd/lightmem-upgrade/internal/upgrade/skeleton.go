@@ -5,71 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
-// 本文件是 T-1261 的默认端口骨架：只提供最小的只读识别与 plan 文案，
-// 真实副作用（备份/构建/安装/启停/验证）在 T-1262..T-1265 接线，
-// 在接线前统一返回 ErrNotImplemented（fail-closed，绝不假装成功）。
+// 本文件是默认端口装配：
+//   - T-1262 起 Detect（真实部署识别）、Preflight（改动前检查）、Plan（真实预演）、
+//     Backup（程序/配置快照 + PG/SQLite 备份 + 隔离恢复演练）已接真实实现；
+//   - Build / Changes / Install / Service / Verify 仍由 stubBackend 占位（T-1263..T-1265 接线），
+//     在接线前统一返回 ErrNotImplemented（fail-closed，绝不假装成功）。
 
-type skeletonDetector struct{}
-
-func (skeletonDetector) Detect(ctx context.Context, req DetectRequest) (*Target, error) {
-	if !isDir(req.Root) {
-		return nil, fmt.Errorf("root %q does not exist", req.Root)
-	}
-	prefix := filepath.Join(req.Root, "usr", "local", "lightmem")
-	t := &Target{
-		Root:          req.Root,
-		InstallPrefix: prefix,
-		ServiceName:   "lightmem",
-		BinaryPath:    filepath.Join(prefix, "lightmem-kernel"),
-		ProfilePath:   filepath.Join(prefix, "profiles", "lims-family.profile.yaml"),
-		Listen:        ":18443",
-		Backend:       "unknown",
-	}
-	t.Digest = StateDigest{
-		BinaryPath:  t.BinaryPath,
-		ProfilePath: t.ProfilePath,
-		Listen:      t.Listen,
-		Backend:     t.Backend,
-	}
-	if st, err := os.Stat(t.BinaryPath); err == nil && !st.IsDir() {
-		if sha, size, serr := SHA256File(t.BinaryPath); serr == nil {
-			t.Digest.BinarySHA256 = sha
-			t.Digest.BinarySize = size
-			t.Digest.BinaryMode = fileModeString(st.Mode())
-		}
-	}
-	return t, nil
-}
-
-type skeletonPlanner struct{}
-
-func (skeletonPlanner) MakePlan(ctx context.Context, t *Target, opts Options) (*Plan, error) {
-	return &Plan{
-		Target:       t,
-		SourceCommit: opts.Ref,
-		Enable:       append([]string(nil), opts.Enable...),
-		Actions: []string{
-			"preflight: verify deployment layout, permissions and Go toolchain",
-			"backup: snapshot old kernel binary, profile, rc.d scripts, rc.conf managed keys and tokens (with checksums)",
-			"backup: dump database (pg_dump or sqlite VACUUM INTO) and run an isolated restore drill",
-			"build: isolated git archive checkout and go build with injected BuildVersion",
-			"changes: compare staged sha256 against installed files; skip install/restart on no-op",
-			"install: same-filesystem atomic replace of changed files only",
-			"restart: stop/start affected rc.d services (only changed ones)",
-			"verify: /livez /readyz /healthz(version) + auth deny/allow + read-only data sentinel",
-			"failure: automatic rollback of program and config only (data is never restored)",
-		},
-		BackupNeeds: []string{
-			"kernel binary", "profile", "rc.d scripts", "rc.conf managed keys", "tokens file",
-			"database dump", "isolated restore drill",
-		},
-	}, nil
-}
-
-// stubBackend 在 T-1261 里替代所有真实副作用端口。
+// stubBackend 在真实副作用端口接线前替代 Build/Changes/Install/Service/Verify。
 type stubBackend struct{}
 
 func (stubBackend) Backup(ctx context.Context, op *Operation, t *Target) (*BackupResult, error) {
@@ -116,18 +60,19 @@ func (osAdminChecker) RequireAdmin() error {
 	return nil
 }
 
-// DefaultPorts 返回 T-1261 的默认端口骨架。
+// DefaultPorts 返回默认端口装配：识别/预检/预演/备份为真实实现，其余仍为 fail-closed 占位。
 func DefaultPorts() Ports {
 	stub := stubBackend{}
 	return Ports{
-		Detect:  skeletonDetector{},
-		Plan:    skeletonPlanner{},
-		Backup:  stub,
-		Build:   stub,
-		Changes: stub,
-		Install: stub,
-		Service: stub,
-		Verify:  stub,
-		Admin:   osAdminChecker{},
+		Detect:    NewRealDetector(),
+		Preflight: NewRealPreflight(),
+		Plan:      realPlanner{},
+		Backup:    NewRealBackuper(),
+		Build:     stub,
+		Changes:   stub,
+		Install:   stub,
+		Service:   stub,
+		Verify:    stub,
+		Admin:     osAdminChecker{},
 	}
 }

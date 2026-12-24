@@ -211,6 +211,7 @@ type PGTarget struct {
 	Database         string `json:"database,omitempty"`
 	SecretsFile      string `json:"secrets_file,omitempty"`
 	SuperSecretsFile string `json:"super_secrets_file,omitempty"`
+	SuperUser        string `json:"super_user,omitempty"`
 
 	// 以下字段只存在于内存，绝不序列化进 manifest / report。
 	Password      string `json:"-"`
@@ -223,12 +224,14 @@ type SQLiteTarget struct {
 	ArchivePath string `json:"archive_path,omitempty"`
 }
 
-// ArchiveTarget 描述 L3 归档后端（local 才由本工具直接备份；其它后端必须显式阻塞）。
+// ArchiveTarget 描述 L3 归档后端（仅 local 才由本工具直接备份；其它后端必须显式阻塞）。
 type ArchiveTarget struct {
 	Backend  string `json:"backend,omitempty"`
 	Path     string `json:"path,omitempty"`
 	Endpoint string `json:"endpoint,omitempty"`
 	Bucket   string `json:"bucket,omitempty"`
+	// Wired 报告内核运行期是否真的装配了本地 refstore（archive.path 非空且 backend 为空/local）。
+	Wired bool `json:"wired,omitempty"`
 }
 
 // MCPTarget 描述可选的 lightmem-mcp 服务。
@@ -286,12 +289,17 @@ type Target struct {
 	TokensFile    string        `json:"tokens_file,omitempty"`
 	RcConfPath    string        `json:"rc_conf_path,omitempty"`
 	RcScriptPath  string        `json:"rc_script_path,omitempty"`
+	PidFile       string        `json:"pidfile,omitempty"`
+	LogPath       string        `json:"log_path,omitempty"`
 	Abilities     []string      `json:"abilities,omitempty"`
 	MCP           *MCPTarget    `json:"mcp,omitempty"`
 	Running       bool          `json:"running,omitempty"`
 	PID           int           `json:"pid,omitempty"`
 	Digest        StateDigest   `json:"digest,omitempty"`
 	Warnings      []string      `json:"warnings,omitempty"`
+
+	// TokenValues 是运行期读到的 agent token 原值，只存在于内存用于脱敏，绝不序列化。
+	TokenValues []string `json:"-"`
 }
 
 // ChangesSet 的单个变更（原子替换条目）。
@@ -396,26 +404,26 @@ type CapDelta struct {
 
 // Manifest 是每次 apply 的不可变审计元数据（版本化，严格解析）。
 type Manifest struct {
-	ManifestVersion int        `json:"manifest_version"`
-	OperationID     string     `json:"operation_id"`
-	Command         string     `json:"command"`
-	CreatedAt       string     `json:"created_at"`
-	UpdatedAt       string     `json:"updated_at,omitempty"`
-	FinishedAt      string     `json:"finished_at,omitempty"`
-	Root            string     `json:"root"`
-	Source          string     `json:"source,omitempty"`
-	Ref             string     `json:"ref,omitempty"`
-	Enable          []string   `json:"enable,omitempty"`
-	BackupDir       string     `json:"backup_dir,omitempty"`
-	Phase           string     `json:"phase,omitempty"`
-	Status          string     `json:"status"`
-	ExitCode        int        `json:"exit_code"`
-	Error           string     `json:"error,omitempty"`
-	Target          *Target    `json:"target,omitempty"`
-	Old             StateDigest `json:"old"`
-	New             StateDigest `json:"new"`
-	Capabilities    CapDelta   `json:"capabilities"`
-	Changes         *ChangeSet `json:"changes,omitempty"`
+	ManifestVersion int           `json:"manifest_version"`
+	OperationID     string        `json:"operation_id"`
+	Command         string        `json:"command"`
+	CreatedAt       string        `json:"created_at"`
+	UpdatedAt       string        `json:"updated_at,omitempty"`
+	FinishedAt      string        `json:"finished_at,omitempty"`
+	Root            string        `json:"root"`
+	Source          string        `json:"source,omitempty"`
+	Ref             string        `json:"ref,omitempty"`
+	Enable          []string      `json:"enable,omitempty"`
+	BackupDir       string        `json:"backup_dir,omitempty"`
+	Phase           string        `json:"phase,omitempty"`
+	Status          string        `json:"status"`
+	ExitCode        int           `json:"exit_code"`
+	Error           string        `json:"error,omitempty"`
+	Target          *Target       `json:"target,omitempty"`
+	Old             StateDigest   `json:"old"`
+	New             StateDigest   `json:"new"`
+	Capabilities    CapDelta      `json:"capabilities"`
+	Changes         *ChangeSet    `json:"changes,omitempty"`
 	Backups         *BackupResult `json:"backups,omitempty"`
 	Build           *BuildResult  `json:"build,omitempty"`
 	Verification    *Verification `json:"verification,omitempty"`
@@ -426,36 +434,36 @@ type Manifest struct {
 
 // Plan 是 plan 阶段的只读预演结果。
 type Plan struct {
-	Target      *Target  `json:"target,omitempty"`
-	SourceCommit string  `json:"source_commit,omitempty"`
-	Actions     []string `json:"actions,omitempty"`
-	BackupNeeds []string `json:"backup_needs,omitempty"`
-	Enable      []string `json:"enable,omitempty"`
-	Warnings    []string `json:"warnings,omitempty"`
-	NoChanges   bool     `json:"no_changes,omitempty"`
+	Target       *Target  `json:"target,omitempty"`
+	SourceCommit string   `json:"source_commit,omitempty"`
+	Actions      []string `json:"actions,omitempty"`
+	BackupNeeds  []string `json:"backup_needs,omitempty"`
+	Enable       []string `json:"enable,omitempty"`
+	Warnings     []string `json:"warnings,omitempty"`
+	NoChanges    bool     `json:"no_changes,omitempty"`
 }
 
 // Report 是 CLI 的标准输出（结构化报告；同时落盘到操作目录 report.json）。
 type Report struct {
-	Command        string        `json:"command"`
-	OperationID    string        `json:"operation_id,omitempty"`
-	OperationDir   string        `json:"operation_dir,omitempty"`
-	Status         string        `json:"status"`
-	ExitCode       int           `json:"exit_code"`
-	Message        string        `json:"message,omitempty"`
-	Phase          string        `json:"phase,omitempty"`
-	Target         *Target       `json:"target,omitempty"`
-	Plan           *Plan         `json:"plan,omitempty"`
-	Changes        *ChangeSet    `json:"changes,omitempty"`
-	Backups        *BackupResult `json:"backups,omitempty"`
-	Build          *BuildResult  `json:"build,omitempty"`
-	Verification   *Verification `json:"verification,omitempty"`
-	Rollback       *RollbackInfo `json:"rollback,omitempty"`
-	Phases         []PhaseRecord `json:"phases,omitempty"`
-	Error          string        `json:"error,omitempty"`
-	Warnings       []string      `json:"warnings,omitempty"`
-	StartedAt      string        `json:"started_at,omitempty"`
-	FinishedAt     string        `json:"finished_at,omitempty"`
+	Command      string        `json:"command"`
+	OperationID  string        `json:"operation_id,omitempty"`
+	OperationDir string        `json:"operation_dir,omitempty"`
+	Status       string        `json:"status"`
+	ExitCode     int           `json:"exit_code"`
+	Message      string        `json:"message,omitempty"`
+	Phase        string        `json:"phase,omitempty"`
+	Target       *Target       `json:"target,omitempty"`
+	Plan         *Plan         `json:"plan,omitempty"`
+	Changes      *ChangeSet    `json:"changes,omitempty"`
+	Backups      *BackupResult `json:"backups,omitempty"`
+	Build        *BuildResult  `json:"build,omitempty"`
+	Verification *Verification `json:"verification,omitempty"`
+	Rollback     *RollbackInfo `json:"rollback,omitempty"`
+	Phases       []PhaseRecord `json:"phases,omitempty"`
+	Error        string        `json:"error,omitempty"`
+	Warnings     []string      `json:"warnings,omitempty"`
+	StartedAt    string        `json:"started_at,omitempty"`
+	FinishedAt   string        `json:"finished_at,omitempty"`
 }
 
 // CapabilitiesDelta 计算 old→new 的能力差异。
