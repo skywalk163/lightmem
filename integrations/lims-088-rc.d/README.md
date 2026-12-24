@@ -210,3 +210,24 @@ curl -s -H "Authorization: Bearer $TOK" 'http://127.0.0.1:18443/search?q=x&tenan
 
 **R29 已修好的部分（别再重复踩）**：stop 顺序（先 TERM supervisor 再兜底 pkill）、
 `daemon -R 5 -C 24 -H`（有界重启 + 日志重开）、重启自证四步（见上文）。
+
+---
+
+## 一键安全升级（lightmem-upgrade，第一层）
+
+停服务 → 手工 `cp` → 只看 `/healthz` 200 的升级方式**不是安全升级**：它不校验构建版本、不验证鉴权与数据、也谈不上失败自动回滚。以 root 在 0.88 维护窗口内使用统一工具（完整手册见 [docs/upgrade.md](../../docs/upgrade.md)）：
+
+```sh
+lightmem-upgrade plan --source /home/skywalk/dswork/lightmem     # 只读预演，不写文件/不重启
+sudo lightmem-upgrade apply --source /home/skywalk/dswork/lightmem  # 一条命令：备份→构建→替换→重启→验证
+sudo lightmem-upgrade rollback <操作ID>                            # 只回滚程序/配置
+```
+
+与本 rc.d 部署直接相关的约定：
+
+- **默认不启新能力、不改鉴权**：`apply` 不带 `--enable` 时不动 rc.conf、`lightmem_task_canvas` / `lightmem_loadout_budget` 默认仍是 `NO`；MCP 的 `lightmem_mcp_require_auth` 保持原值，`install_lims_mcp_rc_d.sh` 只有显式 `--require-auth` 才写键，不会把既有 `YES` 覆盖成 `NO`。若 `lightmem_mcp_require_auth=YES` 而 token 文件缺失，MCP 传 `LIMS_REQUIRE_AUTH=1` 并 **fail-closed**，不再透传。
+- **能力开关走白名单与 rc.conf 最小改写**：`--enable task-canvas,loadout-budget` 只写受支持的键，`rc.conf.local` 显式 `NO` 时拒绝；rc.d 脚本按真值显式追加固定参数 `-task-canvas` / `-loadout-budget` 给 kernel（不做任意字符串拼接/eval）。启用任何能力前必须先做 **PG 真机验证**；Solo/未验证环境不要开。
+- **rc.d 脚本体不由升级器自动改写**：`apply` 只替换 kernel/MCP 二进制并按 `--enable` 写 rc.conf；它备份 `files/rc.d/<服务>` 但不替你部署新版脚本。要获得能力键传递与 MCP auth 保留，请按本目录 `install_lims_rc_d.sh` / `install_lims_mcp_rc_d.sh` 部署新版 rc.d，并在同一维护窗口内配合升级器执行（避免旧脚本忽略能力键造成「假启用」）。
+- **重启与验证**：工具按 rc.d 语义先逆序停 MCP 后 kernel（等旧 pid 退出与端口释放），再正序启 kernel 后 MCP；用 `service <name> stop/start`，不 `kill -9`、不 `|| true`。验证包含 `/livez`、`/readyz`、`/healthz` 的 `status=ok` 与注入版本、鉴权三连、既有数据只读、临时哨兵写读删、MCP `/healthz`（含 `upstream_status`）与探上游的 `/readyz`；不能只看 `/healthz` 200。
+- **自动回滚边界**：升级失败时自动恢复旧二进制/配置/启动参数并重启验证（退出码 10），但**绝不自动还原数据库或归档**（`data_restored=false`）；回滚失败退出码 11，保留 `report.json` / `log.txt` 并人工处置。第一层没有公开 `prune` 子命令，不会自动清理旧操作目录/备份，需人工确认终态后再按操作 ID 清理。
+- **不是蓝绿热更新**：第一层会在维护窗口短暂停服；第二层蓝绿切流尚未实现。0.88 真机端到端升级/故障注入回滚证据由 T-1267 的 `docs/plans/lightmem-safe-upgrade-results.md` 记录，在 T-1267 完成前不要把本节的工具实现状态当成 0.88 已经完成上线验收。

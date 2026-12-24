@@ -721,15 +721,32 @@ ls -ld /opt/lightmem/data /opt/lightmem/logs
 
 ### 14.1 升级二进制（配置与数据不动）
 
+> **先读统一安全升级手册：[docs/upgrade.md](../docs/upgrade.md)。**
+> 第一层 `lightmem-upgrade plan/apply/rollback` 的真机验收目标是 FreeBSD rc.d（0.88）；它复用同一状态机但**尚未在 Linux systemd 上真机验收**，当前 Linux 仍按下面的手工流程（或等待后续 systemd 接线）执行。无论哪种方式，都**不要只凭 `/healthz` 200 或只备份主 SQLite 文件就上线**；升级必须覆盖版本、就绪、鉴权与数据哨兵，且失败/回滚默认可回到旧程序与配置（不自动恢复数据库）。
+>
+> 下文的 `systemctl` 手工流程不是蓝绿热更新：它会短暂停服，也不具备自动回滚闭环；未来第二层蓝绿网关/切流尚未实现，不应把本流程称为零停机。
+
 ```sh
+# 1) 先做一致数据备份与隔离恢复演练（PG 用 pg_dump；Solo SQLite 用 VACUUM INTO 并校验，含 WAL，不是只 cp 主库文件）
+#    备份与校验按 docs/upgrade.md §3 的口径执行；同时确认磁盘余量与维护窗口。
+# 2) 保存旧二进制与配置快照（保留原权限/属主），供手工回退：
 sudo systemctl stop lightmem-mcp.service lightmem.service
-sudo cp /opt/lightmem/lightmem-kernel /opt/lightmem/lightmem-kernel.bak.$(date +%F)
-sudo install -o root -g root -m 0755 /tmp/lightmem-kernel /opt/lightmem/lightmem-kernel
+sudo install -m 0755 /opt/lightmem/lightmem-kernel /opt/lightmem/lightmem-kernel.bak.$(date +%F)
+sudo install -m 0755 /opt/lightmem/lightmem-mcp    /opt/lightmem/lightmem-mcp.bak.$(date +%F)
+# 3) 原子替换新二进制（同文件系统临时文件 + mv，保留 0755）：
+sudo install -o root -g root -m 0755 /tmp/lightmem-kernel /opt/lightmem/lightmem-kernel.new
+sudo mv -f /opt/lightmem/lightmem-kernel.new /opt/lightmem/lightmem-kernel
+# 4) 启动并做完整验证（不能只看 healthz 200）：
 sudo systemctl start lightmem.service lightmem-mcp.service
-systemctl is-active lightmem.service && curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7443/healthz
+systemctl is-active lightmem.service lightmem-mcp.service
+curl -s -o /dev/null -w 'livez=%{http_code}\n'  http://127.0.0.1:7443/livez
+curl -s -o /dev/null -w 'readyz=%{http_code}\n' http://127.0.0.1:7443/readyz
+curl -s http://127.0.0.1:7443/healthz   # 必须含注入的 version 且与本次构建 commit 一致，status=ok
+# 鉴权矩阵：无 token /search 应为 401，错 token 401，有效 token 200
+# 临时哨兵：写入一条临时记忆→/search 读回→POST /api/v1/gdpr/forget 删除并复查（不留测试垃圾）
 ```
 
-回滚就是 `install` 回 `.bak` 那个文件，再 `systemctl restart`。
+回滚就是 `install` 回 `.bak` 那个文件，再 `systemctl restart`，并同样重跑上面的版本/健康/鉴权/哨兵验证；**自动回滚与手工回滚都不覆盖数据库或归档**。若在 0.88 之外的 Linux 环境尝试第一层工具，先按 `docs/upgrade.md` 的未测边界评估，不要把手工 cp 或未验证的尝试当成真机通过。
 
 ### 14.2 Solo → Family（升档）
 

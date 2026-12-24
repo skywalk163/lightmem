@@ -216,6 +216,27 @@ kill $(cat ./_lightmem_run/lightmem-mcp.pid)
 
 ---
 
+## 六·四、换二进制 / 升级：用一键安全升级手册，不要手工 `cp` 后就上线
+
+以前换 `lightmem-kernel` / `lightmem-mcp` 常靠停服务、手工 `cp` 新二进制、再 `restart` 并只看 `/healthz` 200。**不要只凭 `/healthz` 或只备份主 SQLite 文件就上线**：那既不能证明新版本真的在跑，也不能在验证失败时自动回到旧版。
+
+FreeBSD rc.d（0.88）请使用统一手册 **[docs/upgrade.md](docs/upgrade.md)**：
+
+```bash
+# 只读预演（不写生产、不重启）
+lightmem-upgrade plan --source /path/to/lightmem
+
+# 维护窗口内一条命令升级：备份 → 隔离构建 → 原子替换 → 受控重启 → 验证（失败自动回滚程序与配置，不恢复数据库）
+sudo lightmem-upgrade apply --source /path/to/lightmem
+
+# 显式回滚某次操作（仍只回滚程序/配置）
+sudo lightmem-upgrade rollback <操作ID>
+```
+
+要点：默认不启新能力（`--enable task-canvas,loadout-budget` 是白名单，启用前须先做 PG 真机验证）；自动回滚**不覆盖生产库/归档**；PG 备份是一致 `pg_dump` + 隔离恢复演练，Solo SQLite 是含 WAL 的一致在线快照而非单拷主文件；验证必须同时有版本（healthz 注入 commit）、`/livez`、`/readyz`、鉴权矩阵与临时哨兵。第一层是维护窗口内的「停旧→换文件→启新」，**不是**蓝绿/零停机热更新（第二层尚未实现）；Linux systemd 手工升级步骤见 `manuals/linux-setup.md` §14.1，目前未接入该一键工具真机验收。
+
+---
+
 ## 六·五、守护与自愈（FreeBSD 与 Linux 各自口径）
 
 > 这一节讲服务「挂了怎么自己起来」。FreeBSD 面向部署在 `192.168.1.5`（FreeBSD 0.88）的 family 档；
