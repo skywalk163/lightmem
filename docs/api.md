@@ -805,6 +805,47 @@ plugins:
 
 > 接线说明：`kernel/mcp_tools.go` 已提供 `RegisterJEPAMCPTools` 与三个工具实现（经 loopback REST 调 `/plugins/jepa/*`）；本仓库独立 MCP 进程入口 `cmd/lightmem-mcp/main.go` 不在本卡文件域，启用 JEPA 时需由集成方在 `NewMCPServer` 后按开关调用该函数。默认关闭时不调用即完全不出现。
 
+**真机 e2e（T-1292）**：`tests/test_lightmem_jepa_real_e2e.py` 用真实 `lightmem-kernel` 进程直连真实 `jepa-server` 闭环验证（默认 **skip**，不访问网络；仅 `LIGHTMEM_JEPA_E2E=1` 时运行）：
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `LIGHTMEM_JEPA_E2E` | 未设置（skip） | 设为 `1` 才运行真机用例；未设置时整个文件 2 例 skip |
+| `LIGHTMEM_JEPA_ENDPOINT` | `http://127.0.0.1:8080` | 真实 jepa-server 地址 |
+| `LIGHTMEM_JEPA_E2E_IMAGE` | `/home/workbuddy/jepa.cpp/tests/fixtures/media/coco_000000000139.jpg` | 真实测试图片；文件不存在时 skip |
+
+测试图片不存在或上游 `/health` 不可达时用例 **skip**（不失败）。真机用例流程与断言：
+1. 直接探测上游 `/health` 并直连 `/v1/embeddings` 取对照向量；
+2. 以 `LIGHTMEM_PLUGIN_JEPA=1` + `LIGHTMEM_JEPA_ENDPOINT=<endpoint>` 拉起真实 kernel → `GET /plugins/jepa/health` 断言 `status=ok`、`model` 与上游完全一致、`embed_dim=384`、`backend` 与上游一致（排除桩数据）；
+3. `POST /plugins/jepa/embed {"path": ...}` 断言 `dimension=384`、`encoding=array`、384 个有限数值，且与直连上游向量逐元素 `max_diff < 1e-3`、余弦 `> 0.999999`；
+4. `POST /plugins/jepa/similarity` 同图断言 `similarity == 1.0`（允许 `1e-5` 四舍五入误差）；
+5. 失败路径：同二进制默认关（不传 `-plugin-jepa` / 不设环境变量）时 `/plugins/jepa/health`、`/plugins/jepa/embed` 均 404，既有 `/health` 200 不受影响。
+
+运行方法（0.88 实测命令，需 Go 工具链 build kernel）：
+
+```sh
+cd <lightmem>
+cd kernel && go test ./jepaplugin/... -count=1        # Go 单测
+cd ..
+python3 -m pytest -q tests/test_lightmem_jepa_plugin.py   # 假服务 9 例（零网络）
+# 真机 e2e（0.88 上有 jepa-server 与真实 COCO 图）
+LIGHTMEM_JEPA_E2E=1 LIGHTMEM_JEPA_ENDPOINT=http://127.0.0.1:8080 \
+  python3 -m pytest -q -s tests/test_lightmem_jepa_real_e2e.py
+# 默认（不设 LIGHTMEM_JEPA_E2E）：2 skipped，不访问网络
+python3 -m pytest -q tests/test_lightmem_jepa_real_e2e.py
+```
+
+预期输出（2026-12-25 0.88 FreeBSD 15.1 实测，lightmem `f57ec8f`）：
+
+```
+[real e2e] health  model=lejepa-vits16-pretrain-in1k-f16 embed_dim=384 backend=CPU
+[real e2e] embed   dim=384 first8=[-0.440502, -0.282268, -2.386421, -0.294956, 0.284745, -0.56701, 0.181227, 0.082561] max_diff=9.59e-08
+[real e2e] similarity same=1.0 metric=cosine range=0..1
+2 passed in 23.52s         # LIGHTMEM_JEPA_E2E=1
+2 skipped in 1.25s         # 默认
+```
+
+同次实测：`go test ./jepaplugin/... -count=1` → `ok github.com/lightmem/kernel/jepaplugin 1.540s`；`tests/test_lightmem_jepa_plugin.py` → `9 passed in 36.28s`。
+
 ---
 
 ## 错误码
