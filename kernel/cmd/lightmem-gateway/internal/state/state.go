@@ -80,6 +80,8 @@ type Health struct {
 	Version         string    `json:"version,omitempty"`
 	WriteMode       string    `json:"write_mode,omitempty"`
 	BackgroundTasks string    `json:"background_tasks,omitempty"`
+	WriterRole      string    `json:"writer_role,omitempty"`
+	WriterLeaseHeld bool      `json:"writer_lease_held,omitempty"`
 	DataIdentity    string    `json:"data_identity,omitempty"`
 	Error           string    `json:"error,omitempty"`
 }

@@ -32,14 +32,14 @@ fi
 if [ -f "$PGPASSFILE" ]; then
   echo "PGPASSFILE_EXISTS=yes" >> "$TEST_PG_LOG"
   echo "PGPASSFILE_MODE=$(stat -f %Lp "$PGPASSFILE" 2>/dev/null || stat -c %a "$PGPASSFILE")" >> "$TEST_PG_LOG"
-  echo "PGPASSFILE_CONTENT=$(cat "$PGPASSFILE")" >> "$TEST_PG_LOG"
+  printf 'PGPASSFILE_CONTENT=%s\n' "$(cat "$PGPASSFILE")" >> "$TEST_PG_LOG"
   echo "PGPASSFILE_PATH=$PGPASSFILE" >> "$TEST_PG_LOG"
 else
   echo "PGPASSFILE_EXISTS=no" >> "$TEST_PG_LOG"
 fi
 case "$*" in
   *FAILME*)
-    echo "psql: error: authentication failed with $(cat "$PGPASSFILE" 2>/dev/null)" >&2
+    printf 'psql: error: authentication failed with %s\n' "$(cat "$PGPASSFILE" 2>/dev/null)" >&2
     exit 1
     ;;
 esac

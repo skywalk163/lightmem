@@ -34,6 +34,8 @@ type Result struct {
 	Version         string `json:"version,omitempty"`
 	WriteMode       string `json:"write_mode,omitempty"`
 	BackgroundTasks string `json:"background_tasks,omitempty"`
+	WriterRole      string `json:"writer_role,omitempty"`
+	WriterLeaseHeld bool   `json:"writer_lease_held,omitempty"`
 	DataIdentity    string `json:"data_identity,omitempty"`
 	Error           string `json:"error,omitempty"`
 	RedirectBlocked bool   `json:"redirect_blocked,omitempty"`
@@ -130,6 +132,12 @@ func Probe(ctx context.Context, upstream string, opts Options) (res Result) {
 		}
 		if v, ok := hz["background_tasks"].(string); ok {
 			res.BackgroundTasks = v
+		}
+		if v, ok := hz["writer_role"].(string); ok {
+			res.WriterRole = v
+		}
+		if v, ok := hz["writer_lease_held"].(bool); ok {
+			res.WriterLeaseHeld = v
 		}
 		if v, ok := hz["data_identity"].(string); ok {
 			res.DataIdentity = v

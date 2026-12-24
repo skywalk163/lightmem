@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/lightmem/kernel"
+	"github.com/lightmem/kernel/cmd/lightmem-kernel/ownership"
 	"github.com/lightmem/kernel/jepaplugin"
 )
 
@@ -78,7 +79,26 @@ func main() {
 	pluginJEPA := flag.Bool("plugin-jepa", false, "enable optional JEPA vision plugin (default false; profile plugins.jepa.enabled or LIGHTMEM_PLUGIN_JEPA=1)")
 	jepaEndpoint := flag.String("jepa-endpoint", "", "JEPA vision plugin endpoint override (default http://127.0.0.1:8080; env LIGHTMEM_JEPA_ENDPOINT)")
 	jepaTimeoutMS := flag.Int("jepa-timeout-ms", 0, "JEPA vision plugin request timeout in milliseconds (default 12000; env LIGHTMEM_JEPA_TIMEOUT_MS)")
+	// 第二层蓝绿（T-1269）：显式写者角色；缺省空 = 旧单进程行为逐位不变。
+	// active    = 必须立刻拿到 writer lease，否则拒绝启动（防双写者）；
+	// standby   = 只读候选，lease 释放后自动接管并启动后台任务；
+	// candidate = 严格只读候选：拒绝写请求、不启动任何后台任务、不抢 lease。
+	writerRole := flag.String("writer-role", "", "blue/green writer role: empty=legacy default | active | standby | candidate")
+	writerLeaseFile := flag.String("writer-lease-file", "", "shared writer lease file path (required for active/standby; optional for candidate)")
 	flag.Parse()
+
+	role := strings.ToLower(strings.TrimSpace(*writerRole))
+	switch role {
+	case "", "active", "standby", "candidate":
+	default:
+		log.Fatalf("[boot] unknown -writer-role %q (want active|standby|candidate or empty)", *writerRole)
+	}
+	if (role == "active" || role == "standby") && strings.TrimSpace(*writerLeaseFile) == "" {
+		log.Fatalf("[boot] -writer-role=%s requires -writer-lease-file", role)
+	}
+	if role == "" && strings.TrimSpace(*writerLeaseFile) != "" {
+		log.Fatalf("[boot] -writer-lease-file requires -writer-role")
+	}
 
 	// 1) 装配 profile
 	p, err := kernel.LoadProfile(*profilePath, os.Getenv)
@@ -229,31 +249,93 @@ func main() {
 	// 5c) 访问计数落库定时器（默认关；空/非法值=不启用）
 	//     R29-D（PB-1）：纳入 bgCtx（关闭时随上下文退出），并由 bgWG 记账；
 	//     **未设 env 仍不创建 goroutine**（红线④：默认关逐位一致）。
-	if v := os.Getenv("LIMS_ACCESS_FLUSH_INTERVAL"); v != "" {
-		if d, derr := time.ParseDuration(v); derr == nil && d > 0 {
-			bgWG.Add(1)
-			go func() {
-				defer bgWG.Done()
-				ticker := time.NewTicker(d)
-				defer ticker.Stop()
-				for {
-					select {
-					case <-bgCtx.Done():
-						log.Printf("[access] flush timer stopped: %v", bgCtx.Err())
-						return
-					case <-ticker.C:
-						if n, err := accessTracker.Flush(bgCtx, backend, ""); err != nil {
-							log.Printf("[access] flush failed: %v", err)
-						} else if n > 0 {
-							log.Printf("[access] flushed %d memories", n)
+	if role == "" && os.Getenv("LIMS_ACCESS_FLUSH_INTERVAL") != "" {
+		if v := os.Getenv("LIMS_ACCESS_FLUSH_INTERVAL"); true {
+			if d, derr := time.ParseDuration(v); derr == nil && d > 0 {
+				bgWG.Add(1)
+				go func() {
+					defer bgWG.Done()
+					ticker := time.NewTicker(d)
+					defer ticker.Stop()
+					for {
+						select {
+						case <-bgCtx.Done():
+							log.Printf("[access] flush timer stopped: %v", bgCtx.Err())
+							return
+						case <-ticker.C:
+							if n, err := accessTracker.Flush(bgCtx, backend, ""); err != nil {
+								log.Printf("[access] flush failed: %v", err)
+							} else if n > 0 {
+								log.Printf("[access] flushed %d memories", n)
+							}
 						}
 					}
-				}
-			}()
-			log.Printf("[boot] R24-C access flush timer enabled: %s", d)
-		} else {
-			log.Printf("[boot] invalid LIMS_ACCESS_FLUSH_INTERVAL=%q, disabled", v)
+				}()
+				log.Printf("[boot] R24-C access flush timer enabled: %s", d)
+			} else {
+				log.Printf("[boot] invalid LIMS_ACCESS_FLUSH_INTERVAL=%q, disabled", v)
+			}
 		}
+	}
+
+	// T-1269：writer 模式的一代后台循环启动器（consolidate + access-flush +
+	// maintenance/lifecycle）。只有持有 writer lease 的槽才会调用；候选只读槽
+	// 完全不启动这些会写库的 goroutine。默认 role=="" 走原路径，不经过这里。
+	startBackground := func(ctx context.Context, wg *sync.WaitGroup) *kernel.Maintenance {
+		wg.Add(1)
+		go func() { defer wg.Done(); cons.Start(ctx) }()
+		if v := os.Getenv("LIMS_ACCESS_FLUSH_INTERVAL"); v != "" {
+			if d, derr := time.ParseDuration(v); derr == nil && d > 0 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					ticker := time.NewTicker(d)
+					defer ticker.Stop()
+					for {
+						select {
+						case <-ctx.Done():
+							log.Printf("[access] flush timer stopped: %v", ctx.Err())
+							return
+						case <-ticker.C:
+							if n, err := accessTracker.Flush(ctx, backend, ""); err != nil {
+								log.Printf("[access] flush failed: %v", err)
+							} else if n > 0 {
+								log.Printf("[access] flushed %d memories", n)
+							}
+						}
+					}
+				}()
+				log.Printf("[boot] R24-C access flush timer enabled: %s", d)
+			} else {
+				log.Printf("[boot] invalid LIMS_ACCESS_FLUSH_INTERVAL=%q, disabled", v)
+			}
+		}
+		deps := kernel.MaintenanceDeps{
+			Backend:      backend,
+			Embedder:     embedFn,
+			Consolidator: cons,
+			Logf:         log.Printf,
+		}
+		cfg := kernel.MaintenanceConfigFromEnv(os.Getenv, deps)
+		if len(kernel.DefaultMaintenanceJobs(cfg)) > 0 {
+			m := kernel.StartMaintenanceAuto(ctx, deps)
+			if m != nil {
+				kernel.SetMaintenanceMetrics(metrics)
+				log.Printf("[boot] maintenance scheduler started lifecycle=%s engines=%v window=%s",
+					cfg.LifecycleInterval, cfg.LifecycleEngines, cfg.LifecycleWindow)
+			}
+			return m
+		}
+		return nil
+	}
+	var supervisor *writerSupervisor
+	if role != "" {
+		owner := "lightmem-kernel"
+		if h, herr := os.Hostname(); herr == nil && h != "" {
+			owner = h
+		}
+		owner = fmt.Sprintf("%s:%d", owner, os.Getpid())
+		supervisor = newWriterSupervisor(role, *writerLeaseFile, owner, startBackground)
 	}
 	// 5d) B/C 两线的管理端点：按开关自注册（默认不启用 → routeHooks 为空 → 零回归）。
 	if os.Getenv("LIMS_ADMIN_REINDEX") == "1" {
@@ -360,8 +442,12 @@ func main() {
 	// last_lifecycle_run：请求时实时读取（调度器在 mux 之后启动；默认关 → 零值不输出）。
 	healthzOpts.LifecycleRunFn = kernel.LastLifecycleRun
 	mux := http.NewServeMux()
-	mux.Handle("/healthz", kernel.HealthzWithOptions(
-		kernel.HealthzHandler(srv, backend, embedderName, metrics), healthzOpts))
+	healthzHandler := kernel.HealthzWithOptions(
+		kernel.HealthzHandler(srv, backend, embedderName, metrics), healthzOpts)
+	if supervisor != nil {
+		healthzHandler = withWriterHealth(healthzHandler, supervisor.gate, backendDataIdentity(p))
+	}
+	mux.Handle("/healthz", healthzHandler)
 	if *metricsOn {
 		mux.Handle("/metrics", metricsHandler(metrics))
 	}
@@ -388,41 +474,57 @@ func main() {
 		log.Fatalf("[boot] auth config: %v", err)
 	}
 
-	handler := kernel.WithMiddleware(mux,
+	mws := []kernel.Middleware{
 		kernel.LoggingMiddleware,
 		kernel.MetricsMiddleware(metrics),
 		kernel.RecoverMiddleware,
 		kernel.TraceIDMiddleware,
 		kernel.AuthMiddleware,
 		kernel.RequireIdentity,
-	)
+	}
+	if supervisor != nil {
+		mws = append(mws, supervisor.gate.Middleware)
+	}
+	handler := kernel.WithMiddleware(mux, mws...)
 
 	// 7) 后台整合 goroutine（R29-D PB-4：由 bgWG 记账，排水阶段等它返回）
-	bgWG.Add(1)
-	go func() { defer bgWG.Done(); cons.Start(bgCtx) }()
-
-	// R29-T0 接线（PE-C2，修 L-248）：维护调度器。
-	// **默认关**：不设 LIMS_LIFECYCLE_INTERVAL / LIMS_MAINTENANCE_INTERVAL 时
-	// DefaultMaintenanceJobs 返回空 → 不启动调度器、不创建任何 goroutine，
-	// 行为与 c203db8 逐位一致（红线④）。
-	// 设了 LIMS_LIFECYCLE_INTERVAL → 生命周期引擎集真起定时器（L-248 关闭）。
+	//    writer 模式（active/standby/candidate）由 supervisor 按 lease 决定是否启动；
+	//    默认 role=="" 保持原路径逐位不变。
 	var maint *kernel.Maintenance
-	{
-		deps := kernel.MaintenanceDeps{
-			Backend:      backend,
-			Embedder:     embedFn,
-			Consolidator: cons,
-			Logf:         log.Printf,
-		}
-		cfg := kernel.MaintenanceConfigFromEnv(os.Getenv, deps)
-		if len(kernel.DefaultMaintenanceJobs(cfg)) > 0 {
-			maint = kernel.StartMaintenanceAuto(bgCtx, deps)
-			if maint != nil {
-				// §10：指标接收器由 T0 注入一次，C/D 只调用不自建注册表。
-				kernel.SetMaintenanceMetrics(metrics)
-				log.Printf("[boot] maintenance scheduler started lifecycle=%s engines=%v window=%s",
-					cfg.LifecycleInterval, cfg.LifecycleEngines, cfg.LifecycleWindow)
+	if supervisor == nil {
+		bgWG.Add(1)
+		go func() { defer bgWG.Done(); cons.Start(bgCtx) }()
+
+		// R29-T0 接线（PE-C2，修 L-248）：维护调度器。
+		// **默认关**：不设 LIMS_LIFECYCLE_INTERVAL / LIMS_MAINTENANCE_INTERVAL 时
+		// DefaultMaintenanceJobs 返回空 → 不启动调度器、不创建任何 goroutine，
+		// 行为与 c203db8 逐位一致（红线④）。
+		// 设了 LIMS_LIFECYCLE_INTERVAL → 生命周期引擎集真起定时器（L-248 关闭）。
+		{
+			deps := kernel.MaintenanceDeps{
+				Backend:      backend,
+				Embedder:     embedFn,
+				Consolidator: cons,
+				Logf:         log.Printf,
 			}
+			cfg := kernel.MaintenanceConfigFromEnv(os.Getenv, deps)
+			if len(kernel.DefaultMaintenanceJobs(cfg)) > 0 {
+				maint = kernel.StartMaintenanceAuto(bgCtx, deps)
+				if maint != nil {
+					// §10：指标接收器由 T0 注入一次，C/D 只调用不自建注册表。
+					kernel.SetMaintenanceMetrics(metrics)
+					log.Printf("[boot] maintenance scheduler started lifecycle=%s engines=%v window=%s",
+						cfg.LifecycleInterval, cfg.LifecycleEngines, cfg.LifecycleWindow)
+				}
+			}
+		}
+	} else {
+		if err := supervisor.Start(); err != nil {
+			_ = backend.Close()
+			if errors.Is(err, ownership.ErrHeld) {
+				log.Fatalf("[boot] writer role %s: another writer holds lease %s; refusing to start second writer", role, *writerLeaseFile)
+			}
+			log.Fatalf("[boot] writer role %s: %v", role, err)
 		}
 	}
 
@@ -430,21 +532,30 @@ func main() {
 	// 默认关：未注册任何阶段时 Run 立即返回 true，不会触发 os.Exit(1)（B4 不生效）。
 	drainer := kernel.NewDrainer(*shutdownTimeout, log.Printf)
 	drainer.SetTimeoutCounter(metrics) // PB-3b：drain_timeouts_total
-	drainer.Add("background", func(ctx context.Context) error {
-		// 等整合 worker 与 access-flush 定时器返回（bgWG 记账）。
-		done := make(chan struct{})
-		go func() { bgWG.Wait(); close(done) }()
-		select {
-		case <-done:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	})
-	if maint != nil {
-		drainer.Add("maintenance", func(ctx context.Context) error {
-			return maint.Wait(ctx) // 等当前维护轮次结束（不启新轮由 Stop 保证）
+	if supervisor != nil {
+		drainer.Add("background", func(ctx context.Context) error {
+			return supervisor.runner.WaitBackground(ctx)
 		})
+		drainer.Add("maintenance", func(ctx context.Context) error {
+			return supervisor.runner.WaitMaintenance(ctx)
+		})
+	} else {
+		drainer.Add("background", func(ctx context.Context) error {
+			// 等整合 worker 与 access-flush 定时器返回（bgWG 记账）。
+			done := make(chan struct{})
+			go func() { bgWG.Wait(); close(done) }()
+			select {
+			case <-done:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		if maint != nil {
+			drainer.Add("maintenance", func(ctx context.Context) error {
+				return maint.Wait(ctx) // 等当前维护轮次结束（不启新轮由 Stop 保证）
+			})
+		}
 	}
 
 	// 7.5) 安全护栏（fail-closed）：非回环监听 + token 表为空 = 拒绝启动。
@@ -490,7 +601,11 @@ func main() {
 	}
 
 	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	if supervisor != nil {
+		signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR2)
+	} else {
+		signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -501,20 +616,52 @@ func main() {
 	log.Printf("[boot] embedder=%s metrics=%v pprof=%v shutdown-timeout=%s",
 		embedderName, *metricsOn, *pprofOn, *shutdownTimeout)
 
-	select {
-	case err := <-errCh:
-		bgCancel()
-		_ = backend.Close()
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("[serve] %v", err)
+	if supervisor == nil {
+		select {
+		case err := <-errCh:
+			bgCancel()
+			_ = backend.Close()
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Fatalf("[serve] %v", err)
+			}
+		case sig := <-sigCh:
+			log.Printf("[shutdown] received signal %s, graceful draining (timeout=%s)", sig, *shutdownTimeout)
+			// R29-D（PB-3a）：关闭开始即落「未完成排水」标记（正常关闭会清理；
+			// 超时/崩溃路径保留，供 E 线启动自检读取并告警）。
+			if *dataDir != "" {
+				if merr := kernel.MarkUnfinished(*dataDir, "shutdown"); merr != nil {
+					log.Printf("[shutdown] MarkUnfinished: %v", merr)
+				}
+			}
 		}
-	case sig := <-sigCh:
-		log.Printf("[shutdown] received signal %s, graceful draining (timeout=%s)", sig, *shutdownTimeout)
-		// R29-D（PB-3a）：关闭开始即落「未完成排水」标记（正常关闭会清理；
-		// 超时/崩溃路径保留，供 E 线启动自检读取并告警）。
-		if *dataDir != "" {
-			if merr := kernel.MarkUnfinished(*dataDir, "shutdown"); merr != nil {
-				log.Printf("[shutdown] MarkUnfinished: %v", merr)
+	} else {
+	signalLoop:
+		for {
+			select {
+			case err := <-errCh:
+				if err != nil && !errors.Is(err, http.ErrServerClosed) {
+					log.Printf("[serve] %v", err)
+				}
+				break signalLoop
+			case sig := <-sigCh:
+				// SIGUSR2 = 写者交接：停后台任务 + 释放 lease，但保持 HTTP 服务以
+				// 排空在途请求（新写请求立刻返回 E_READ_ONLY；网关随后把新流量切走）。
+				if sig == syscall.SIGUSR2 {
+					log.Printf("[writer] received SIGUSR2: quiescing writer (background stop + lease release)")
+					qctx, qcancel := context.WithTimeout(context.Background(), 10*time.Second)
+					if qerr := supervisor.Quiesce(qctx); qerr != nil {
+						log.Printf("[writer] quiesce error: %v", qerr)
+					}
+					qcancel()
+					continue
+				}
+				log.Printf("[shutdown] received signal %s, graceful draining (timeout=%s)", sig, *shutdownTimeout)
+				if *dataDir != "" {
+					if merr := kernel.MarkUnfinished(*dataDir, "shutdown"); merr != nil {
+						log.Printf("[shutdown] MarkUnfinished: %v", merr)
+					}
+				}
+				break signalLoop
 			}
 		}
 	}
@@ -533,11 +680,17 @@ func main() {
 	//        ├─ 正常 → 清标记 → backend.Close()
 	//        └─ 超时 → 保留标记 + drain_timeouts_total + os.Exit(1)（B4，由 supervisor 拉起）
 	//     **禁止**超时后先 Close() 仍让 goroutine 跑（Go 杀不掉 goroutine → use-after-close）。
-	if maint != nil {
-		maint.Stop()
+	if supervisor != nil {
+		if qerr := supervisor.Shutdown(shCtx); qerr != nil {
+			log.Printf("[shutdown] writer quiesce: %v", qerr)
+		}
+	} else {
+		if maint != nil {
+			maint.Stop()
+		}
+		log.Printf("[shutdown] cancel background workers (consolidate/access-flush)")
+		bgCancel()
 	}
-	log.Printf("[shutdown] cancel background workers (consolidate/access-flush)")
-	bgCancel()
 	if !drainer.Run(shCtx) {
 		log.Printf("[shutdown] drain timeout, forcing exit (B4); unfinished marker KEPT")
 		os.Exit(1)

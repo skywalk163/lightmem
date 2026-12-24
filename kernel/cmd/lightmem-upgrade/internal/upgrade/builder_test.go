@@ -164,6 +164,11 @@ func TestRealBuilderBuildsIsolatedSnapshotAndInjectsVersion(t *testing.T) {
 
 	root := t.TempDir()
 	op := newBuildOp(t, root)
+	wantSnapshotDir := filepath.Join(op.Dir, "source", "kernel")
+	if resolved, err := filepath.EvalSymlinks(op.Dir); err == nil {
+		// macOS /var -> /private/var：pwd 给出物理路径，测试需比较同一形态。
+		wantSnapshotDir = filepath.Join(resolved, "source", "kernel")
+	}
 	tgt := &Target{Root: root}
 	res, err := NewRealBuilder().Build(context.Background(), BuildRequest{Op: op, Target: tgt, Source: repo})
 	if err != nil {
@@ -200,7 +205,7 @@ func TestRealBuilderBuildsIsolatedSnapshotAndInjectsVersion(t *testing.T) {
 	if !strings.Contains(log, "GOTOOLCHAIN=local") {
 		t.Fatalf("GOTOOLCHAIN=local must be enforced:\n%s", log)
 	}
-	if strings.Contains(log, "PWD="+repo) || !strings.Contains(log, "PWD="+filepath.Join(op.Dir, "source", "kernel")) {
+	if strings.Contains(log, "PWD="+repo) || !strings.Contains(log, "PWD="+wantSnapshotDir) {
 		t.Fatalf("build must run in isolated snapshot dir, not user worktree:\n%s", log)
 	}
 	// 快照在构建结束后清理；用户工作树原样保留。

@@ -176,6 +176,8 @@ func (s *Server) handlePrecheck(w http.ResponseWriter, r *http.Request) {
 			Version:         res.Version,
 			WriteMode:       res.WriteMode,
 			BackgroundTasks: res.BackgroundTasks,
+			WriterRole:      res.WriterRole,
+			WriterLeaseHeld: res.WriterLeaseHeld,
 			DataIdentity:    res.DataIdentity,
 			Error:           res.Error,
 		}
@@ -257,11 +259,19 @@ func dryRunReasons(st *state.State, slot state.Slot) []string {
 	if !rec.Health.OK {
 		reasons = append(reasons, "candidate_not_ready")
 	}
-	if rec.Health.WriteMode != "" && rec.Health.WriteMode != "read_only" {
+	// T-1269：候选必须是明确的只读/不启后台模式，且不得持有 writer lease。
+	// 缺少字段（旧内核或未启用 writer 模式）同样视为不满足，不允许切流。
+	if rec.Health.WriteMode != "read_only" {
 		reasons = append(reasons, "candidate_not_read_only")
 	}
-	if rec.Health.BackgroundTasks != "" && rec.Health.BackgroundTasks != "disabled" {
+	if rec.Health.BackgroundTasks != "disabled" {
 		reasons = append(reasons, "candidate_background_tasks_enabled")
+	}
+	if rec.Health.WriterLeaseHeld {
+		reasons = append(reasons, "candidate_holds_writer_lease")
+	}
+	if rec.Health.DataIdentity == "" {
+		reasons = append(reasons, "missing_data_identity")
 	}
 	return reasons
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -345,5 +346,39 @@ func TestRollbackNoopInUntakeover(t *testing.T) {
 	rec = h.do(http.MethodPost, "/control/v1/rollback", `{}`, mutationHeaders("op-rollback-2", 0))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("stale rollback status = %d", rec.Code)
+	}
+}
+
+func TestDryRunRejectsNonReadOnlyMissingIdentityOrLeaseHeld(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*check.Result)
+		reason string
+	}{
+		{"writable", func(r *check.Result) { r.WriteMode = "read_write" }, "candidate_not_read_only"},
+		{"background", func(r *check.Result) { r.BackgroundTasks = "enabled" }, "candidate_background_tasks_enabled"},
+		{"lease held", func(r *check.Result) { r.WriterLeaseHeld = true }, "candidate_holds_writer_lease"},
+		{"no identity", func(r *check.Result) { r.DataIdentity = "" }, "missing_data_identity"},
+		{"legacy kernel missing fields", func(r *check.Result) { r.WriteMode = ""; r.BackgroundTasks = "" }, "candidate_not_read_only"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			tc.mutate(&h.probeRes)
+			slug := strings.ReplaceAll(tc.name, " ", "-")
+			rec := h.do(http.MethodPost, "/control/v1/precheck", `{"slot":"blue"}`, mutationHeaders("op-pre-"+slug, 0))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("precheck status = %d body=%s", rec.Code, rec.Body.String())
+			}
+			rec = h.do(http.MethodPost, "/control/v1/switch/dry-run", `{"slot":"blue"}`, mutationHeaders("op-dry-"+slug, 1))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("dry-run status = %d", rec.Code)
+			}
+			m := decodeMap(t, rec)
+			raw, _ := json.Marshal(m["reasons"])
+			if m["eligible"] != false || !bytes.Contains(raw, []byte(tc.reason)) {
+				t.Fatalf("expected reason %s, got eligible=%v reasons=%s", tc.reason, m["eligible"], raw)
+			}
+		})
 	}
 }

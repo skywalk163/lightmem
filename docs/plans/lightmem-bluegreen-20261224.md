@@ -136,3 +136,87 @@ B1 测试覆盖：
 - 未实现流量切换、首次接管、候选只读模式、单写者后台所有权强制、PG 数据兼容门槛实现（B2/B3）。
 - 网关/MCP 自身二进制升级不在零中断承诺内。
 - 当前仅在 macOS Go 1.25 环境真实跑通上述 Go 测试；FreeBSD 构建与运行由后续卡/真机验收补齐。
+---
+
+## 9. B2 单写者与数据兼容门槛（T-1269 实现）
+
+> 本节记录已落地的代码强制机制与不变量；B1 的“未实现”说明由本节取代，但真机 PG 验收仍由后续卡补齐。
+
+### 9.1 写者角色与单写者 lease
+
+新增共享包 `kernel/cmd/lightmem-kernel/ownership`：同机互斥 `flock(LOCK_EX|LOCK_NB)` 写者租约文件（如 `state-dir/../writer.lock`，0600）。成功持有者写入 `owner/role/pid/acquired_at` 元数据；进程退出/崩溃时内核自动释放锁，不存在永久死锁。`Inspect` 仅作诊断证据。
+
+`lightmem-kernel` 新增显式参数（缺省为空 = 旧单进程行为逐位不变）：
+
+| 参数 | 语义 |
+|---|---|
+| `-writer-role=active` | 启动时立刻抢 `-writer-lease-file`；被占用则拒绝启动（防双写者）。持有 lease 时启动后台任务且允许写。 |
+| `-writer-role=standby` | 只读候选：不抢已持有的 lease、不启后台任务、拒绝写请求；lease 变空后 100ms 内自动获取 lease、启动后台任务并转为可写（`standby_promoted`）。 |
+| `-writer-role=candidate` | 严格只读候选：永不获取 lease、不启任何后台任务、持续拒绝写请求；用于预检/只读验证。 |
+| `-writer-lease-file PATH` | active/standby 必填，candidate 可选；`-writer-role` 为空时禁止单独指定（避免误配）。 |
+
+后台任务范围（只有 writer 才启动，候选只读完全不创建这些 goroutine）：
+
+- `consolidate` 整合 worker（`cons.Start`）
+- access-flush 定时器（`LIMS_ACCESS_FLUSH_INTERVAL`）
+- maintenance/lifecycle 调度器（`LIMS_LIFECYCLE_INTERVAL` / `LIMS_MAINTENANCE_INTERVAL`，覆盖生命周期/维护/drift/flush 等维护引擎集）
+
+写入闸门（`writerGate.Middleware`）在鉴权/身份中间件之后、业务 handler 之前：非 writer 时仅允许 `GET/HEAD/OPTIONS` 与只读 POST 白名单（`/search/vector`、`/mem/router`、`/tools/memory/recall`、`/tools/memory/recall/budget`、`/assets/recall`、`/skills/recall`）；其余写方法/路径返回 `503 {"code":"E_READ_ONLY"}` 与 `X-Lightmem-Write-Mode: read_only`。`/mcp` POST 不在白名单内（候选只读时拒绝，避免 JSON-RPC 混写）。
+
+`/healthz` 仅在 writer 模式追加字段（缺省模式输出与旧版一致）：
+
+- `write_mode`: `read_only` | `read_write`
+- `background_tasks`: `disabled` | `enabled`
+- `writer_role`: `active` | `candidate_read_only` | `standby_read_only` | `standby_promoted`
+- `writer_lease_held`: bool
+- `data_identity`: 非敏感存储身份摘要（PG family: `pgvector:<sha256(host|port|db|user)[:8]>`，不含口令；SQLite 返回 `sqlite:<hash>` 或 `sqlite:memory` 明确不可持久化）
+
+### 9.2 写者所有权交接契约（受控顺序）
+
+接管前旧 active 继续负责后台任务，新候选严格只读；切换时按以下顺序交接（B3 编排调用）：
+
+1. 候选以 `-writer-role=standby`（或 `candidate` 做纯预检）启动：读到旧 active 持有的 lease → `write_mode=read_only`、`background_tasks=disabled`、`writer_lease_held=false`。
+2. 网关完成候选预检（版本/`livez`/`readyz`/只读模式/无后台/lease 未持有/同一 `data_identity`）并切流准备就绪。
+3. 网关向旧 active 发送 `SIGUSR2`（quiesce）：旧 active 先把自身闸门置只读（新写立刻 `E_READ_ONLY`），停止当前一代后台任务（`maint.Stop`/`Wait`、取消并等待 consolidate/access-flush），再释放 writer lease；HTTP 服务保持存活以排空已在途请求。
+4. 候选 `standby` 轮询到 lease 空闲后获取 lease、启动后台任务并转为 `write_mode=read_write`/`standby_promoted`；网关等到此状态后才把新请求切到候选槽。
+5. 旧 active 的在途请求完成后由网关 `DrainSlot` 确认归零，再发送 `SIGTERM` 退出；全程只有一个 writer。
+
+不变量与反证：
+
+- 两个 `active` 同时启动：只有一个能拿到 flock，另一个以非零退出并在日志给出 `another writer holds lease ... refusing to start second writer`（单写者反证，自带 subprocess 测试）。
+- 两个 `candidate` 同时存在：均只读、均不持有 lease、均不启动后台 goroutine，读请求可用，写请求全部 `E_READ_ONLY`。
+- 候选在 lease 释放前保持 `standby_read_only`，释放后严格只有一个 `standby` 晋升为 writer。
+- 旧 active 收到 `SIGUSR2` 后即使仍有 HTTP 请求也不能再写库；lease 释放前后台任务已停止，避免“新 writer 已启动、旧后台仍在写”的重叠窗口。
+
+### 9.3 PG schema / 数据格式兼容门槛
+
+新增 `kernel/cmd/lightmem-gateway/internal/compat`（纯 Go，无第三方依赖）：
+
+- `Snapshot{backend, schema_digest, data_format_version, applied_migrations, pending_migrations, requires_migration, kernel_version, rollback_safe}` 描述单槽只读观察。
+- `DigestSchema(columns, migrations)` 对规范化（大小写/空白折叠、顺序无关）列定义与已应用迁移计算 SHA-256；`SchemaDiff` 给出差异键。
+- `Evaluate(oldSnap, newSnap, policy)` 规则：
+  1. 双槽必须是 PostgreSQL Family（`pgvector` 或 `pgvector+shard`）且同变体；SQLite/Solo/Qdrant 直接拒绝 `E_BACKEND_NOT_SUPPORTED`；
+  2. `new.requires_migration=true` 或 `pending_migrations` 非空 → `E_MIGRATION_PENDING`；
+  3. 已应用迁移集合不一致 → `E_MIGRATION_STATE_MISMATCH`；
+  4. `schema_digest` 缺失或不相等 → `E_SCHEMA_DIGEST_MISMATCH`（任何 schema 变更都不自动迁移）；
+  5. `data_format_version` 不相等 → `E_DATA_FORMAT_INCOMPATIBLE`；
+  6. `rollback_safe=false` → `E_ROLLBACK_UNSAFE`（旧二进制不能安全读新数据）；
+  7. 配置了版本白名单时新内核版本不在白名单 → `E_KERNEL_VERSION_NOT_ALLOWED`。
+- 任一不满足返回 `OK=false`、`code`、`reasons` 与 `fallback="first_layer_maintenance_window"`：必须退回第一层维护窗口，禁止自动迁移或强行切流。真实 PG 元数据读取与真机证据由后续验收卡接入；当前纯 Go 测试覆盖全部拒绝分支与 digest 确定性。
+
+### 9.4 网关预检收紧
+
+`control` 的 switch dry-run 现在要求候选健康证据同时满足：`health.write_mode=="read_only"`、`health.background_tasks=="disabled"`、`writer_lease_held==false`、`data_identity` 非空、`healthz ok`、`livez`、`readyz`。缺字段（旧内核/未启用 writer 模式）或任何一项不满足都会使 `eligible=false` 并给出对应 reason；B1 的显式未接管门 `gateway_not_taken_over` 仍然保留。
+
+### 9.5 B2 测试与回归
+
+- `cd kernel && go test ./cmd/lightmem-kernel/... ./cmd/lightmem-gateway/... -count=1`
+- 新测试覆盖：lease 互斥/并发仅一个赢家/持有进程退出自动释放；候选只读闸门（写拒绝、读与只读 POST 放行）；`/healthz` writer 字段；后台 runner 启停与重启；active 冲突拒绝启动；candidate 永不抢 lease/不启后台；standby 仅在 lease 释放后晋升并可 quiesce；真实子进程（临时 SQLite profile）验证 candidate 无后台（`last_consolidate` 为空）、active 冲突失败、SIGUSR2 交接后老实例只读/新实例可写且能读旧记忆；compat 全部分支；控制面 dry-run 对非只读/有后台/持 lease/缺 data_identity 的拒绝。
+- 缺省 `-writer-role=""` 不新增任何中间件、不包装 `/healthz`、不改变启动/关闭路径；`go test ./...` 全量回归见交付总结。
+
+### 9.6 边界与未测项
+
+- 真实 PostgreSQL Family 双实例共享 schema / advisory 之外的真机单写者证据未测（当前 lease 为同机 flock；跨机部署不在本层承诺内），由后续真机验收卡补齐。
+- `candidate` 模式下 `/mcp` 整体拒绝，MCP 只读工具查询未做 JSON-RPC 级拆分。
+- 候选只读期间读请求走 SQLite/PG 读路径；真实 PG 读写会话隔离、连接池与复制延迟未在真机验证。
+- 网关自身/MCP 自身二进制升级仍不纳入零中断承诺。
