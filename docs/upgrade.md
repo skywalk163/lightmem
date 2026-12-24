@@ -1,12 +1,11 @@
-# lightmem 一键安全重启升级手册（第一层）
+# lightmem 升级手册（第一层一键安全重启；第二层可选蓝绿，当前 NO-GO）
 
 > 适用范围：**FreeBSD rc.d（`192.168.0.88` 为第一层真机验收目标）** 上的 `lightmem-kernel` / `lightmem-mcp` 同机升级。
-> 第一层只做「备份 → 隔离构建 → 原子替换程序/配置 → 受控停止/启动 → 验证 → 失败自动回滚」；
+> 第一层（§1～§10）只做「备份 → 隔离构建 → 原子替换程序/配置 → 受控停止/启动 → 验证 → 失败自动回滚」；
 > **不是蓝绿热更新，不是零停机，不做数据库 schema 迁移，默认不覆盖数据库或归档**。
-> 第二层蓝绿网关/切流尚未实现，不在本文承诺范围。
+> 第二层（§11）是**可选的实验性蓝绿网关/切流能力**（T-1268～T-1270 已实现），但 **T-1271 真机验收结论为 NO-GO**：持续写流量在 handoff 窗口实测到 `503 E_READ_ONLY`，未达到“常规切换无 5xx”承诺。**默认不部署、不启用、不切生产；不得宣称 0.88 当前支持生产热更新。**
 >
-> 状态说明：T-1261～T-1265 已完成后端实现与 Go/POSIX 测试；**0.88 真机升级/回滚演练由 T-1267 单独执行并记录**。
-> 本文是操作手册，不代表 0.88 已经完成上线验收。
+> 状态说明：T-1261～T-1265 已完成后端实现与 Go/POSIX 测试；第一层 0.88 真机升级/回滚演练由 T-1267 执行并记录（`docs/plans/lightmem-safe-upgrade-results.md`，**第一层有条件 GO**）；第二层 0.88 隔离验收由 T-1271 执行并记录（`docs/plans/lightmem-bluegreen-results.md`，**第二层 NO-GO**）。本文是操作手册，不代表 0.88 已启用第二层。
 
 ## 1. 一条命令的上线步骤（0.88 / FreeBSD rc.d）
 
@@ -149,11 +148,11 @@ sudo /home/skywalk/bin/lightmem-upgrade rollback op-20261224t010203z-abc123
 4. **执行**：`sudo /home/skywalk/bin/lightmem-upgrade apply --source /home/skywalk/dswork/lightmem`（需要新能力才加 `--enable ...`，且先做 PG 真机验证）。
 5. **收尾核验**：记录退出码与操作 ID；查看 `report.json` 的 `verification.checks`（`kernel_livez` / `kernel_readyz` / `kernel_healthz` / `kernel_version` / `kernel_auth_*` / `sentinel_cleanup` / 如纳入则 `mcp_*`）；再按 `integrations/lims-088-rc.d/README.md` 跑重启自证与鉴权矩阵。
 6. **回滚**：如升级后业务验收不通过，用 `sudo /home/skywalk/bin/lightmem-upgrade rollback <操作ID>`（仍只回滚程序/配置，不还原库）；回滚失败按 §5.3 人工处置并保留报告。
-7. **真机验收状态**：0.88 的端到端升级/故障注入回滚演练结果只在 T-1267 的 `docs/plans/lightmem-safe-upgrade-results.md` 记录；在 T-1267 完成前，不要把本文与 T-1261～T-1266 的合并状态当成 0.88 已上线。
+7. **真机验收状态**：0.88 第一层端到端升级/故障注入回滚演练结果见 `docs/plans/lightmem-safe-upgrade-results.md`（T-1267，有条件 GO）；第二层蓝绿隔离验收结果见 `docs/plans/lightmem-bluegreen-results.md`（T-1271，**NO-GO**）。不要把第一层的 GO 当成第二层已通过，也不要把本文与第二层代码合并状态当成 0.88 已启用蓝绿。
 
-## 10. 未测范围与已知限制
+## 10. 第一层未测范围与已知限制
 
-- **蓝绿/热替换未实现**：第一层升级是「停旧→换文件→启新」的维护窗口重启，会短暂中断服务；不存在零停机或双实例切流。第二层网关/排空/单写者约束属于后续任务。
+- **蓝绿/热替换不属第一层**：第一层升级是「停旧→换文件→启新」的维护窗口重启，会短暂中断服务；不存在零停机或双实例切流。第二层可选组件与验收见 §11，当前 **NO-GO**、默认不启用。
 - **Linux/systemd 范围**：状态机与 rc.d 接线在 FreeBSD 15.1 上跑 Go/POSIX 测试；`manuals/linux-setup.md` 的 systemd 手工升级仍保留为未接入本工具的模式，Linux 真机未用本工具验收，不宣称支持 systemd 一键升级。
 - **无预编译 FreeBSD 发布包**：第一层从源码重建；release 打包/签名不在本层承诺内，不要把不存在的预编译包当现成能力。
 - **数据恢复边界**：自动回滚永不恢复数据库/归档；PG/SQLite 备份有隔离恢复演练记录，但生产恢复是独立人工批准流程（维护窗口、停机/一致性确认）。
@@ -161,3 +160,157 @@ sudo /home/skywalk/bin/lightmem-upgrade rollback op-20261224t010203z-abc123
 - **MCP 验证边界**：只验证 MCP 自身健康/就绪与上游可达，不做完整 MCP JSON-RPC 工具调用或跨租户权限矩阵（由接入验收/后续硬覆盖）。
 - **远端归档**：MinIO/非本地归档不在第一层备份能力内（只记录 `BLOCKED` 提示），不能把本地 tar 当作对象存储备份。
 - **失败取证**：任何测试/真机演练都应保留操作目录与备份；不要在未确认 manifest 终态前手工删除操作目录。
+
+## 11. 第二层：可选蓝绿热替换（实验性；当前验收 NO-GO，禁止用于生产）
+
+> **先看结论**：T-1268～T-1270 已实现可选网关、单写者 lease、PG 兼容门槛、蓝绿切流/排空/回滚与 `--bluegreen-config`；T-1271 在 0.88 真机隔离环境（真实 PG Family 克隆库、真实 Go/FreeBSD 二进制与网关）验收的最终结论是 **NO-GO**。读路径、慢请求、排空、单写者、权限/数据兼容与回滚通过，但持续混合读写期间在 handoff 窗口观测到 **46 次写请求 `503 E_READ_ONLY`**，未达到“常规切换无 5xx”承诺。**当前不部署、不接管、不切 0.88 生产；不得声称已支持零停机热更新。** 完整证据与未测边界见 `docs/plans/lightmem-bluegreen-results.md`。
+
+### 11.1 组件与边界
+
+- `lightmem-gateway`：可选的本地稳定入口（HTTP 透明反向代理）+ 仅回环的控制面 + state 状态机；默认不启动、不接管端口。未接管时所有前端请求返回 `503 gateway_not_taken_over`，不接触 upstream。
+- blue / green 两个 `lightmem-kernel` 实例：仅监听回环内部端口，共用同一 PostgreSQL Family 数据源；同一时刻只允许一个写者（`-writer-role=active` 或 `standby_promoted`），另一槽为 `standby_read_only`。
+- 适用：**PostgreSQL Family** 的内核二进制/应用配置例行热替换。**不适用**：Solo SQLite 严格零中断、首次接管零停机、网关/MCP 自身二进制热升级、数据库 schema 迁移、跨大版本不可逆数据变更、多活/多实例集群、跨机负载均衡。
+- 旧二进制必须支持 `-writer-role` / `-writer-lease-file` 与 SIGUSR2 只读交接（B2 `d117177` 及之后）；0.88 生产当前 `99f3c6b` **不支持**，不能直接充当蓝槽。要试用第二层，必须先在批准的维护窗口用第一层升级到支持该能力的构建。
+
+### 11.2 构建与隔离启动（运维示例）
+
+> 下列命令仅为**隔离/获批环境**的操作示例。`127.0.0.1:18443` 在 0.88 当前由直接部署的生产内核占用；不要在有生产流量的主机上直接执行 gateway 启动或接管。验收使用 `127.0.0.1` 临时端口，不占用生产 `18443/18444`。
+
+```sh
+# 1) 隔离构建（服务用户执行，离线 module cache；在 lightmem 仓库 kernel 模块目录运行）
+cd /home/skywalk/dswork/lightmem/kernel
+GOMODCACHE=/home/workbuddy/go/pkg/mod GOCACHE=/tmp/lightmem-gocache \
+GOTMPDIR=/tmp/lightmem-gotmp GOPROXY=off \
+go build -trimpath -ldflags "-X github.com/lightmem/kernel.BuildVersion=<commit>" \
+  -o /tmp/lightmem-kernel-new ./cmd/lightmem-kernel
+GOMODCACHE=/home/workbuddy/go/pkg/mod GOCACHE=/tmp/lightmem-gocache \
+GOTMPDIR=/tmp/lightmem-gotmp GOPROXY=off \
+go build -trimpath -o /tmp/lightmem-gateway ./cmd/lightmem-gateway
+
+# 2) 准备：控制 token 文件必须 0600 且长度>=16；state-dir 0700；lease 文件两槽共用同一路径
+#    （示例使用占位路径/端口，实际由运维按隔离环境填写；不要把 token/密码写进命令行或日志）
+install -d -m 0700 /var/db/lightmem/bluegreen
+install -d -m 0700 /var/db/lightmem/writer
+# /etc/lightmem/control.token 仅存放控制面 Bearer token（0600，不在本文示例中展示值）
+
+# 3) 启动旧槽（blue，唯一写者）与新槽（green，只读待命）
+#    现有 profile/token/listen/后端参数沿用部署配置；两槽必须指向同一 PG 数据源、同一 data_identity。
+#    以下命令省略的“现有监听/配置参数”按部署配置追加（如 -listen 127.0.0.1:18501 / -profile 等）。
+lightmem-kernel -writer-role active -writer-lease-file /var/db/lightmem/writer/writer.lease \
+  <blue 监听与配置参数>
+
+lightmem-kernel -writer-role standby -writer-lease-file /var/db/lightmem/writer/writer.lease \
+  <green 监听与配置参数>
+
+# 4) 启动网关（在接管前稳定入口保持 503 gateway_not_taken_over）
+#    仅隔离/接管窗口使用 --listen；生产 18443 当前被 direct kernel 占用，不能同时绑定。
+lightmem-gateway serve \
+  --listen 127.0.0.1:18443 \
+  --control-listen 127.0.0.1:18510 \
+  --state-dir /var/db/lightmem/bluegreen \
+  --token-file /etc/lightmem/control.token \
+  --probe-token-file /usr/local/lightmem/agent-tokens.json \
+  --blue 127.0.0.1:18501 --green 127.0.0.1:18502 \
+  --expected-version <candidate-version> \
+  --blue-pid-file /run/lightmem/blue.pid --green-pid-file /run/lightmem/green.pid \
+  --sentinel-tenant <tenant> --sentinel-query "<existing-memory-query>" \
+  --sentinel-viewer <viewer> --require-old-memory \
+  --drain-timeout 30s --handoff-timeout 15s --stop-timeout 10s
+```
+
+说明：
+
+- `--probe-token-file` 用于只读健康/鉴权/哨兵探测，应是现有 agent token 文件的 0600 路径；不读取/不打印其内容。
+- `--sentinel-query` 必须能匹配到旧记忆（配合 `--require-old-memory`），用于证明切流后旧数据仍可读；不要把真实记忆正文写入日志或报告。
+- 两个 PID 文件用于 SIGUSR2 只读交接与排空后 SIGTERM；不配置 PID 文件会失去自动交接/停旧能力。
+- `--state-dir` 上使用 `control.lock`（flock）保证同机控制操作串行；不要把同一 state-dir 给多个网关实例并发写。
+
+### 11.3 通过 `lightmem-upgrade --bluegreen-config` 使用（可选接线，默认关闭）
+
+第一层升级器提供显式蓝绿配置入口，**不传该参数时仍完全走 §1～§9 的第一层停启路径**；`plan` 拒绝 `--bluegreen-config`。在当前 T-1271 **NO-GO** 状态下，此入口同样不得用于 0.88 生产，仅作已实现契约记录：
+
+```sh
+# 仅在网关已显式 takeover、且处于获批隔离/维护环境时使用；当前生产禁用
+sudo /home/skywalk/bin/lightmem-upgrade apply \
+  --source /home/skywalk/dswork/lightmem --ref <commit> \
+  --bluegreen-config /etc/lightmem/bluegreen.json
+```
+
+- 配置 JSON（未知字段拒绝）：`control_url` 仅允许回环 `http`；`token_file` 必须 `0600` 且内容 ≥16 字符（不写值）；`expected_version` 缺省/`auto` 时取构建 `SourceCommit`；`slots.blue` / `slots.green` 描述 upstream、启动命令、环境、目录、pid 文件，命令支持占位符 `{binary}` `{staged_binary}` `{profile}` `{root}` `{slot}` `{writer_role}`；`rollback_slot` 指定回滚目标。
+- 适用资格（fail-closed）：只有内核二进制、`config`、`rc.conf` 可走热路径；纳入 MCP/其他二进制、`rc.d` 脚本或新能力时拒绝，不能伪装成零中断。
+- 执行序列：安装前向网关 `/control/v1/status` 预检，必须已 `taken_over`，否则在改动磁盘前失败；安装后启动非 active 候选（`{writer_role}=standby` + 0600 pidfile），轮询候选成为 `standby_read_only`/只读/无后台/无 lease/版本匹配，再调 `/control/v1/precheck` 刷新 generation 并调用 `/control/v1/switch`；成功后不调用第一层 `Service.Stop/Start`，把切换 evidence/state 写入 `HotSwitch` 报告。
+- 失败/回滚：热切换失败由适配器尝试启动/切回回滚目标并仅恢复安装文件，状态 `rolled_back` 或 `rollback_failed`，不恢复数据库；显式回滚若 manifest 标记 `HotSwitch.Used`，必须带 `--bluegreen-config` 先恢复文件再调网关回滚，不走第一层 stop/start。
+- 注意：T-1270 的隔离/SQLite 测试 `tests/test_lightmem_hot_upgrade.py`（9 passed）覆盖了该接线、失败候选、drain 超时与回滚，但**不包含严格零 5xx 的强写压测**；T-1271 真机 PG 验收已证实 handoff 写 503 存在，因此不能以 T-1270 测试通过替代 T-1271 的 GO 门槛。
+
+### 11.4 控制面与首次接管（一次性维护窗口）
+
+所有控制请求仅回环可用；POST 必须带：
+
+- `Authorization: Bearer <control-token>`（或 `X-Lightmem-Control-Token`），缺失/错误返回 401；
+- `Content-Type: application/json`，请求体是严格 JSON（带 `Origin` 头返回 403）；
+- `X-Lightmem-Operation-Id`（操作幂等/去重，重复返回 409）与 `X-Lightmem-Generation`（状态代数，过期返回 409）。
+
+```sh
+# 读取状态（只读，需鉴权）
+curl -sS -H "Authorization: Bearer <control-token>" \
+  http://127.0.0.1:18510/control/v1/status
+
+# 1) 只读预检候选槽（blue/green）；确认版本、health/livez/readyz、只读模式、data_identity
+#    POST /control/v1/precheck  {"slot":"green"}
+
+# 2) 切流前只读演练（不改流量、不改 generation）
+#    POST /control/v1/switch/dry-run  {"slot":"green"}
+
+# 3) 首次接管：只允许显式确认维护窗口；接管前稳定入口 503 gateway_not_taken_over
+#    POST /control/v1/takeover
+#    {"slot":"blue","expected_version":"<old-version>","confirm_maintenance_window":true}
+
+# 4) 预检 green 后常规切换（expected_version 必须匹配；可带超时毫秒数覆盖默认值）
+#    POST /control/v1/switch
+#    {"slot":"green","expected_version":"<new-version>","drain_timeout_ms":9000,
+#     "handoff_timeout_ms":9000,"stop_timeout_ms":9000}
+```
+
+首次接管不是零停机安装：必须先停掉直接占用稳定入口的旧部署/释放端口，再启动网关和接管；此过程是一次性维护窗口。接管后 stable 入口由网关持有，后续内核切换才进入蓝绿路径。
+
+切换前置条件（`dry-run`/`switch` 都会校验，失败返回 409/503 类错误且不改流量）：目标槽已 precheck、`/livez`、`/readyz` 均 200、版本为候选版本、处于只读待命、后台任务已禁用；两槽 `data_identity` 一致；旧数据/哨兵缺失时拒绝切换。旧槽切前必须是唯一 lease 持有者的 active 写者。
+
+### 11.5 实际验收摘要与当前故障（必须遵守）
+
+T-1271 最终真机隔离验收（`go_no_go=NO-GO`，`strict_zero_5xx_observed=false`）：
+
+- 切前/接管：未接管入口 `503 gateway_not_taken_over`；控制面无 token 401；`takeover` 200（`zero_downtime_claim=false`，31.4ms）；blue active 写者，green standby 只读；身份一致；权限隔离通过。
+- 切换：`switch` 200，`elapsed_ms=1237.8`，`last_switch.duration_ms=864`、`drain_ms=557`、`drain_inflight=2`，blue 退出、green `standby_promoted/read_write/lease=true`；lease PID 匹配 green。
+- 慢请求：跨切换的 `POST /tools/memory/recall` 半截 body 请求 `status=200`、`body_bytes=33217`、含 sentinel、总耗时 `1561ms`（说明旧槽在途请求完整完成，未被强杀）。
+- 单写者：31 次候选先/旧槽后采样，`both_lease_true=0, both_bg_enabled=0, both_write_mode_rw=0`。
+- 持续混合流量（6 worker keep-alive，3356.3ms）：逻辑 `914/914` 成功、`0` 连接错误；原始状态 `200=731`（读）、`201=183`（写）、**`503=46`（全部 `E_READ_ONLY` 写拒绝）**；46 次均按幂等键重试成功，SQL 持久化 183 条与逻辑一致。
+- 回滚：旧程序以 standby 拉起后 `rollback` 200（770ms），旧程序晋升写者、green 退出；旧程序可读新程序期间写入并成功写回读；回滚期间 358 次只读流量 `0` 个 5xx。
+- 生产：验收前后 `lims_dsh` 500 行、kinds、PID/版本不变（`production_untouched=true`）；scratch 库已 drop。
+
+**未达标根因**：切换序列先对旧槽 SIGUSR2 进入只读并释放 lease，再切 router；handoff 窗口内新到写请求仍被路由到已只读的旧槽，返回 `503 E_READ_ONLY`。这是安全的拒绝（不是数据丢失/双写），但确实是真实 5xx，不符合“常规切换零 5xx”。当前网关未在该窗口做写请求缓冲/内部重试；T-1271 不允许改实现，需另开实现卡修复后重验。**因此当前不得用本手册流程对生产做蓝绿切换。**
+
+### 11.6 回滚与失败处理
+
+```sh
+# 1) 先把旧版本内核以 standby 方式重新拉起在目标槽（如 blue），并确认 /healthz 为只读待命
+#    lightmem-kernel -writer-role standby -writer-lease-file <同一 lease 文件> <blue 配置>
+
+# 2) 调用回滚（目标槽为旧槽；不带 slot 时由状态机选择回滚目标）
+#    POST /control/v1/rollback  {"slot":"blue"}
+#    需要 Authorization、Content-Type、X-Lightmem-Operation-Id、X-Lightmem-Generation
+```
+
+回滚成功后流量切回旧槽，旧程序自动从 `standby_read_only` 晋升为写者（`read_write`，后台任务重新启用），green 被排空并停止；状态记录 `phase=rolled_back`、`active_slot=blue`。回滚**只切程序与流量，不恢复数据库/归档，不做 schema 降级**；新旧槽必须指向同一数据源且数据身份一致，否则拒绝/失败。若旧程序未以 standby 启动、健康不通过、身份不一致或回滚中断，保留 `state.json`、证据日志与操作 ID，按受控维护窗口人工处置后重新走 precheck/rollback，不要手工伪造 state 或强杀在途进程。
+
+另注：本次仅验证了回滚期间**只读流量**零 5xx；写流量在回滚窗口是否也会遇到旧槽只读拒绝尚未做混合压测证明，需修复 handoff 写路径后一并覆盖。
+
+### 11.7 运维注意与限制
+
+- **当前状态**：第二层为实验性、NO-GO；0.88 生产仍为 direct kernel 监听 `:18443`（验收时版本 `99f3c6b...`），MCP `:18444`；无 gateway 进程、无 writer lease、无 state-dir 接管。不要调用 `takeover`/`switch` 改变生产。
+- **首次接管**：未接管固定 503 `gateway_not_taken_over`；首次接管是一次性维护窗口，非零停机。
+- **客户端行为**：若未来修复并获批试用，在 handoff 窗口仍可能看到 `503 E_READ_ONLY`（当前实测 46 次）；客户端必须仅对写请求按幂等键重试，不能把它当作写成功。读路径未观测到 5xx。**该重试不是“零 5xx”达标的替代品**，生产承诺仍要求 0 个 5xx。
+- **单写者**：两槽必须共用同一 lease 文件，不能各自指向不同路径；lease 文件所在目录 0700；状态由内核写入 JSON（含 `pid`）；不要在运行中手工删除 lease 或同时以 `active` 启动两槽。
+- **数据兼容**：仅验证 PG Family 同 schema 的旧/新二进制共用同一数据源；不执行 schema 迁移；旧数据经新程序可读、新写数据经旧程序可读。跨大版本/不可逆迁移不在此能力内。
+- **升级范围**：只覆盖内核二进制/应用配置；网关自身与 MCP 二进制升级、MCP 工具协议回归不在第二层热替换范围（MCP 仅按第一层停起升级）。
+- **可观测与审计**：操作必须带唯一 `X-Lightmem-Operation-Id`；state 目录 0700、state 与 token 文件 0600；日志/报告不得打印 token、请求正文、记忆正文或数据库口令。验收后应保留 `evidence.json` 与相关日志（0600），不要修改证据来让结论变成 GO。
+- **后续门槛**：先由主控另开实现卡修复 handoff 写请求 5xx（或批准变更承诺边界，但不能由验收卡私改），再在 0.88 真机重新验收：要求原始写 5xx=0、读 5xx=0、连接错误=0、慢请求 200 完整、单写者 0 违反、回滚成功、生产未变，并同时取得 GO 后才可讨论生产启用。
