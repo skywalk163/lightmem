@@ -114,6 +114,8 @@ func fakeGoToolchain(t *testing.T, opts fakeGoOpts) (scriptPath, logPath string)
 	sb.WriteString("echo \"PWD=$(pwd)\" >> \"$LOG\"\n")
 	sb.WriteString("echo \"ARGS=$*\" >> \"$LOG\"\n")
 	sb.WriteString("echo \"GOTOOLCHAIN=$GOTOOLCHAIN\" >> \"$LOG\"\n")
+	sb.WriteString("echo \"GOMODCACHE=${GOMODCACHE:-}\" >> \"$LOG\"\n")
+	sb.WriteString("echo \"GOCACHE=${GOCACHE:-}\" >> \"$LOG\"\n")
 	sb.WriteString("if [ \"$1\" = \"version\" ]; then echo '" + version + "'; exit 0; fi\n")
 	sb.WriteString("if [ \"$1\" = \"build\" ]; then\n")
 	if opts.exitCode != 0 {
@@ -459,5 +461,68 @@ func TestRealBuilderGitCallsPassSafeDirectory(t *testing.T) {
 	}
 	if _, err := b.resolveCommit(context.Background(), repo, ""); err != nil {
 		t.Fatalf("resolveCommit through wrapper: %v", err)
+	}
+}
+
+// TestSelectGoModCachePrefersFirstUsableCandidate：只选含 cache/download 的目录，按候选顺序取第一个，全不可用返回空。
+func TestSelectGoModCachePrefersFirstUsableCandidate(t *testing.T) {
+	root := t.TempDir()
+	noDownload := filepath.Join(root, "only-mod")
+	if err := os.MkdirAll(filepath.Join(noDownload, "cache"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(root, "plain")
+	if err := os.MkdirAll(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	usable1 := filepath.Join(root, "usable1")
+	usable2 := filepath.Join(root, "usable2")
+	for _, d := range []string{usable1, usable2} {
+		if err := os.MkdirAll(filepath.Join(d, "cache", "download"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := selectGoModCache([]string{"", plain, noDownload, usable1, usable2}); got != usable1 {
+		t.Fatalf("selectGoModCache = %q want %q", got, usable1)
+	}
+	if got := selectGoModCache([]string{"", plain, noDownload}); got != "" {
+		t.Fatalf("no usable cache must return empty, got %q", got)
+	}
+}
+
+// TestRealBuilderUsesSelectedGoModCacheAndPrivateGOCACHE 回归守卫（T-1267 0.88 真机：root 的空
+// GOMODCACHE 离线构建失败）：Build 必须把选中的离线 GOMODCACHE 与 op 私有 GOCACHE 传给 go build，并在结束后清理 GOCACHE。
+func TestRealBuilderUsesSelectedGoModCacheAndPrivateGOCACHE(t *testing.T) {
+	repo, head := makeSourceRepo(t)
+	cacheDir := filepath.Join(t.TempDir(), "gomod")
+	if err := os.MkdirAll(filepath.Join(cacheDir, "cache", "download"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	goExe, logPath := fakeGoToolchain(t, fakeGoOpts{})
+	root := t.TempDir()
+	op := newBuildOp(t, root)
+	envMap := map[string]string{"LIGHTMEM_UPGRADE_GOMODCACHE": cacheDir}
+	b := &realBuilder{GoExe: goExe, Getenv: func(k string) string { return envMap[k] }}
+	res, err := b.Build(context.Background(), BuildRequest{Op: op, Target: &Target{Root: root, ServiceUser: "workbuddy"}, Source: repo})
+	if err != nil {
+		t.Fatalf("build with offline module cache: %v", err)
+	}
+	if res.SourceCommit != head {
+		t.Fatalf("source commit = %q want %q", res.SourceCommit, head)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read fake go log: %v", err)
+	}
+	log := string(data)
+	wantCache := filepath.Join(op.Dir, "gocache")
+	if !strings.Contains(log, "GOMODCACHE="+cacheDir+"\n") {
+		t.Fatalf("go build env missing selected GOMODCACHE=%s:\n%s", cacheDir, log)
+	}
+	if !strings.Contains(log, "GOCACHE="+wantCache+"\n") {
+		t.Fatalf("go build env missing private GOCACHE=%s:\n%s", wantCache, log)
+	}
+	if _, err := os.Stat(wantCache); !os.IsNotExist(err) {
+		t.Fatalf("private GOCACHE should be removed after build, stat err=%v", err)
 	}
 }

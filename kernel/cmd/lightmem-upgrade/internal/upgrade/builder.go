@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -67,6 +68,60 @@ func (b *realBuilder) buildTimeout() time.Duration {
 		return b.BuildTimeout
 	}
 	return 20 * time.Minute
+}
+
+// hasModuleDownloadCache 判断目录是否是可用（含 cache/download）的 Go module cache。
+func hasModuleDownloadCache(dir string) bool {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return false
+	}
+	fi, err := os.Stat(filepath.Join(dir, "cache", "download"))
+	return err == nil && fi.IsDir()
+}
+
+// selectGoModCache 按候选顺序返回第一个可用的离线 module cache；都不可用返回 ""。
+func selectGoModCache(candidates []string) string {
+	for _, c := range candidates {
+		if hasModuleDownloadCache(c) {
+			return filepath.Clean(strings.TrimSpace(c))
+		}
+	}
+	return ""
+}
+
+func homeGoModCache(username string) string {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return ""
+	}
+	u, err := user.Lookup(username)
+	if err != nil || strings.TrimSpace(u.HomeDir) == "" {
+		return ""
+	}
+	return filepath.Join(u.HomeDir, "go", "pkg", "mod")
+}
+
+// goModCache 为 root 运行时的 go build 选择真实可用的离线 module cache：
+// sudo 会把 GOMODCACHE 重置为 root 的空缓存且代理可能不可达；优先显式覆盖/继承 GOMODCACHE，
+// 再尝试 SUDO_USER（真实调用者）、目标服务用户、当前用户的 ~/go/pkg/mod（checkout 不缺 cache）。
+func (b *realBuilder) goModCache(t *Target) string {
+	var cands []string
+	add := func(p string) {
+		if strings.TrimSpace(p) != "" {
+			cands = append(cands, p)
+		}
+	}
+	add(b.env("LIGHTMEM_UPGRADE_GOMODCACHE"))
+	add(b.env("GOMODCACHE"))
+	add(homeGoModCache(b.env("SUDO_USER")))
+	if t != nil {
+		add(homeGoModCache(t.ServiceUser))
+	}
+	if h, err := os.UserHomeDir(); err == nil && strings.TrimSpace(h) != "" {
+		add(filepath.Join(h, "go", "pkg", "mod"))
+	}
+	return selectGoModCache(cands)
 }
 
 // execRun 是默认命令执行器：成功返回 stdout（用于版本/commit 解析），
@@ -382,7 +437,20 @@ func (b *realBuilder) Build(ctx context.Context, req BuildRequest) (*BuildResult
 	}
 
 	// 3) 构建 kernel（注入真实 BuildVersion；GOTOOLCHAIN=local 禁止下载工具链）。
-	env := mergeEnv(map[string]string{"GOTOOLCHAIN": "local", "GO111MODULE": "on"})
+	//    root 执行 apply 时不能默认用 root 的空 GOMODCACHE（离线代理超时会失败）：
+	//    选择可用离线 cache（显式 env → SUDO_USER → 服务用户 → 当前用户），并使用 op 私有 GOCACHE。
+	goEnv := map[string]string{"GOTOOLCHAIN": "local", "GO111MODULE": "on"}
+	if cache := b.goModCache(req.Target); cache != "" {
+		goEnv["GOMODCACHE"] = cache
+		req.Op.Logf("build: using Go module cache %s", cache)
+	}
+	gocacheDir := filepath.Join(req.Op.Dir, "gocache")
+	if err := EnsurePrivateDir(gocacheDir); err != nil {
+		return nil, fmt.Errorf("build: create go build cache dir: %w", err)
+	}
+	defer os.RemoveAll(gocacheDir)
+	goEnv["GOCACHE"] = gocacheDir
+	env := mergeEnv(goEnv)
 	bctx, cancel := context.WithTimeout(ctx, b.buildTimeout())
 	defer cancel()
 	kernelOut := filepath.Join(stagingDir, "lightmem-kernel")
