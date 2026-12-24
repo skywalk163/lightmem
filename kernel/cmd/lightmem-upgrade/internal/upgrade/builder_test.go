@@ -401,3 +401,63 @@ func TestCheckELFArchAndGoVersionParsing(t *testing.T) {
 		t.Fatalf("garbage version should not parse")
 	}
 }
+
+// TestRealBuilderGitCallsPassSafeDirectory 回归守卫（T-1267 0.88 真机：root 调 --source 为普通用户
+// 工作树时 git 报 dubious ownership）：每次 git 调用都必须带 -c safe.directory=<绝对 source>，
+// 并且在 -C source 之前；不得把配置放宽成 "*" 或改全局 git config。
+func TestRealBuilderGitCallsPassSafeDirectory(t *testing.T) {
+	repo, head := makeSourceRepo(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not available")
+	}
+	absRepo, err := filepath.Abs(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "git-args.log")
+	wrapper := filepath.Join(dir, "git-wrapper")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + logPath + "'\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	goExe, _ := fakeGoToolchain(t, fakeGoOpts{})
+	root := t.TempDir()
+	op := newBuildOp(t, root)
+	b := &realBuilder{GoExe: goExe, GitExe: wrapper, Getenv: func(string) string { return "" }}
+	res, err := b.Build(context.Background(), BuildRequest{Op: op, Target: &Target{Root: root}, Source: repo})
+	if err != nil {
+		t.Fatalf("build through git wrapper: %v", err)
+	}
+	if res.SourceCommit != head {
+		t.Fatalf("source commit = %q want %q", res.SourceCommit, head)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read git wrapper log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) < 4 {
+		t.Fatalf("expected >=4 git calls (rev-parse x2, cat-file, archive), got %d:\n%s", len(lines), data)
+	}
+	wantPrefix := "-c safe.directory=" + absRepo + " -C "
+	for _, line := range lines {
+		if strings.Contains(line, " config ") {
+			t.Fatalf("builder must not mutate git config: %s", line)
+		}
+		if strings.Contains(line, "safe.directory=*") {
+			t.Fatalf("safe.directory must be narrowed to source, not '*': %s", line)
+		}
+		if !strings.HasPrefix(line, wantPrefix) {
+			t.Fatalf("git call missing per-source safe.directory: got %q want prefix %q", line, wantPrefix)
+		}
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "archive --format=tar "+head+" kernel") {
+		t.Fatalf("archive call not routed through safe.directory wrapper:\n%s", joined)
+	}
+	if _, err := b.resolveCommit(context.Background(), repo, ""); err != nil {
+		t.Fatalf("resolveCommit through wrapper: %v", err)
+	}
+}

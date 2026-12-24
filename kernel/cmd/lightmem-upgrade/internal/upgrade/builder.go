@@ -274,12 +274,25 @@ func extractTar(r io.Reader, dst string) error {
 	}
 }
 
+// gitSourceArgs 为针对 source 的单次 git 调用附加 safe.directory=<source>。
+// apply/rollback 以 root 运行，而 --source 常是普通用户（如 skywalk）的 git 工作树；
+// 不加 -c safe.directory 时 git 会报 "detected dubious ownership"，但绝不应改全局配置或放宽为 '*'。
+func gitSourceArgs(source string, args ...string) []string {
+	safe := strings.TrimSpace(source)
+	if abs, err := filepath.Abs(safe); err == nil {
+		safe = abs
+	}
+	out := make([]string, 0, len(args)+4)
+	out = append(out, "-c", "safe.directory="+safe, "-C", source)
+	return append(out, args...)
+}
+
 // resolveCommit 把 --ref（或缺省 HEAD）解析成明确 commit；拒绝含糊/未知 ref。
 func (b *realBuilder) resolveCommit(ctx context.Context, source, ref string) (string, error) {
 	if _, err := os.Stat(source); err != nil || !isDir(source) {
 		return "", fmt.Errorf("build: source %q is not a directory", source)
 	}
-	out, err := b.runCmd(ctx, b.gitExe(), []string{"-C", source, "rev-parse", "--is-inside-work-tree"}, "", nil, nil)
+	out, err := b.runCmd(ctx, b.gitExe(), gitSourceArgs(source, "rev-parse", "--is-inside-work-tree"), "", nil, nil)
 	if err != nil || strings.TrimSpace(out) != "true" {
 		return "", fmt.Errorf("build: source %q is not a git work tree: %s", source, strings.TrimSpace(out))
 	}
@@ -288,7 +301,7 @@ func (b *realBuilder) resolveCommit(ctx context.Context, source, ref string) (st
 		spec = "HEAD"
 	}
 	// 只接受明确的 commit 解析（禁止会改变所选提交的含糊 ref）。
-	rev, err := b.runCmd(ctx, b.gitExe(), []string{"-C", source, "rev-parse", "--verify", "--quiet", spec + "^{commit}"}, "", nil, nil)
+	rev, err := b.runCmd(ctx, b.gitExe(), gitSourceArgs(source, "rev-parse", "--verify", "--quiet", spec+"^{commit}"), "", nil, nil)
 	if err != nil {
 		return "", fmt.Errorf("build: cannot resolve ref %q to an unambiguous commit in %s", spec, source)
 	}
@@ -296,7 +309,7 @@ func (b *realBuilder) resolveCommit(ctx context.Context, source, ref string) (st
 	if !hexCommitRe.MatchString(commit) {
 		return "", fmt.Errorf("build: ref %q resolved to unexpected revision %q (want 40-hex commit)", spec, commit)
 	}
-	if _, err := b.runCmd(ctx, b.gitExe(), []string{"-C", source, "cat-file", "-e", commit + ":kernel/go.mod"}, "", nil, nil); err != nil {
+	if _, err := b.runCmd(ctx, b.gitExe(), gitSourceArgs(source, "cat-file", "-e", commit+":kernel/go.mod"), "", nil, nil); err != nil {
 		return "", fmt.Errorf("build: source commit %s has no kernel module (kernel/go.mod missing); refusing unknown source", commit)
 	}
 	return commit, nil
@@ -329,7 +342,7 @@ func (b *realBuilder) Build(ctx context.Context, req BuildRequest) (*BuildResult
 	if err != nil {
 		return nil, fmt.Errorf("build: create archive file: %w", err)
 	}
-	_, aerr := b.runCmd(ctx, b.gitExe(), []string{"-C", source, "archive", "--format=tar", commit, "kernel"}, "", nil, tf)
+	_, aerr := b.runCmd(ctx, b.gitExe(), gitSourceArgs(source, "archive", "--format=tar", commit, "kernel"), "", nil, tf)
 	cerr := tf.Close()
 	if aerr != nil {
 		return nil, fmt.Errorf("build: git archive %s failed: %w", commit, aerr)
