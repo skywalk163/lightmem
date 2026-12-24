@@ -220,3 +220,60 @@ B1 测试覆盖：
 - `candidate` 模式下 `/mcp` 整体拒绝，MCP 只读工具查询未做 JSON-RPC 级拆分。
 - 候选只读期间读请求走 SQLite/PG 读路径；真实 PG 读写会话隔离、连接池与复制延迟未在真机验证。
 - 网关自身/MCP 自身二进制升级仍不纳入零中断承诺。
+
+---
+
+## 10. B3 切流、排空、回滚与可选一键升级接线（T-1270 实现）
+
+> 本节记录第二层切换闭环的已落地契约。默认直连单进程部署与第一层 `lightmem-upgrade` 默认路径未被替换；蓝绿路径必须显式配置才启用。
+
+### 10.1 首次接管与切换前校验（`switchover.Validator`）
+
+- `POST /control/v1/takeover`：仅在未接管状态可用，必须同时提供 `confirm_maintenance_window=true` 与 `expected_version`（缺省取网关 `--expected-version`），否则分别返回 `400 E_MAINTENANCE_WINDOW_REQUIRED` / `400 E_EXPECTED_VERSION_REQUIRED`。首次接管是一次性维护窗口，不承诺零中断；已接管后再次 takeover 返回 `409 E_ALREADY_TAKEN_OVER`。预检失败返回 `409 E_TAKEOVER_PRECHECK_FAILED`，流量不变并写入 takeover 证据。
+- `POST /control/v1/switch` 顺序固定为：**Precheck → 旧 active SIGUSR2 交接 → 校验旧只读/候选取 lease → 切流 → 有界 drain → 停止旧进程**。Precheck 失败返回 `409 E_PRECHECK_FAILED`，旧 active 完全不动。
+- Precheck 检查项（全部通过才能进入 handoff）：
+  - 旧 active：`/healthz` ok、`/livez` 200、`/readyz` 200、`write_mode=read_write`、`background_tasks=enabled`、`writer_lease_held=true`、`data_identity` 非空；
+  - 候选：`/healthz` ok、`/livez` 200、`/readyz` 200、版本精确等于 `expected_version`、`write_mode=read_only`、`background_tasks=disabled`、`writer_lease_held=false`、`writer_role=standby_read_only`、`data_identity` 与旧槽相等；
+  - 安全与路由：候选不经 token 访问 `GET /search` 必须返回 401/403（鉴权不可被绕过），带 probe token 访问 `GET /search` 必须 200（关键路由鉴权后可用）；
+  - 数据哨兵：旧槽与候选上均以 probe token + tenant/viewer 检索哨兵 query，旧记忆 `memory_id` 集合在候选中全部可读（可配置 `--require-old-memory` 强制至少命中一条）。缺 probe token / tenant / query 时 fail-closed 为 `probe_not_configured`。
+- 候选慢/仅 healthz 200/`livez` 或 `readyz` 非 200/错误版本/放行未鉴权 `/search`/旧记忆不可读均不会切流；HTTP probe 有 2s 超时，不跟随 3xx。
+
+### 10.2 切换、代理与 drain 契约
+
+- 网关 `proxy.Router` 维护单写者流量开关与在途计数；切流点（`Router.SetActive(true, newSlot)`）之后新请求全部走新槽，旧槽只负责完成已进入的请求。
+- 切流后网关立即进入 `draining` 状态并持久化 rollback point（旧槽 + generation + operation id）。`DrainSlot` 按连接级跟踪在途请求（含慢响应、chunked/SSE 流式），等到计数归零才完成；空闲 keep-alive 连接被主动关闭，不阻塞退出；非幂等写请求不做自动重放，客户端看到的 `503 E_READ_ONLY` 仅在旧 active quiesce 后到候选晋升前的窄窗口可能出现。
+- `drain_timeout` 有界（请求可带 `drain_timeout_ms`，缺省 `--drain-timeout` 30s）。超时返回 `504 E_DRAIN_TIMEOUT`（其他 drain 错误 `500 E_DRAIN_FAILED`），此时**不停止旧进程、不 kill 在途请求**，流量切回旧槽，状态 `phase=rolled_back`、`rolled_back=true`、`traffic_changed=false`，并在 `last_switch.error` 记录原因；已在旧槽被 quiesce 的进程保持只读，写能力恢复需外部重启或后续机制（证据写入 warning `old slot was already quiesced; writer recovery may be required`）。
+- handoff 失败返回 `503 E_SWITCH_HANDOFF_FAILED`，保留旧 active 为 active，尝试将候选 quiesce 回只读，并记录 `post_checks` 与 warning。drain 成功后才调用 `StopOld`（`SIGTERM` 并等待退出，`--stop-timeout` 缺省 10s）；停止失败不逆转切换，只写 warning 且 `old_stopped=false`，绝不使用 `SIGKILL` 冒充排空。
+- 成功响应与持久证据：`switched=true`、`traffic_changed=true`、`from_slot`/`to_slot`、`drain_inflight`、`drain_ms`、`old_stopped`、`warnings`、完整 `evidence`（kind/operation_id/from/to/expected_version/version/data_identity/时间/耗时/checks/post_checks/warnings/error）与 `state`；`state.phase=switched`、`state.active_slot=新槽`、`state.rollback_point=旧槽`、`state.last_switch` 深拷贝持久化。
+
+### 10.3 显式回滚（live rollback）
+
+- 已接管状态下 `POST /control/v1/rollback` 为真实切回：校验目标槽健康、`data_identity` 与当前 active 一致、读写所有权自洽（`read_write+enabled+lease=true` 或 `read_only+disabled+lease=false`）；目标不健康返回 `409 E_ROLLBACK_TARGET_UNHEALTHY` 并保持当前槽不变。
+- 通过后切换流量到目标槽并 drain 当前槽，再停止当前槽进程；drain 超时则切回当前槽并记录错误（不 kill 在途）。成功后 `phase=rolled_back`、`active_slot=目标槽`、`rollback_point=null`，证据 `kind=rollback`、`target_slot`、`old_stopped`。未接管时仍为 no-op（B1 兼容）。
+- 回滚不恢复数据库/不迁移 schema、不做应用层数据补偿；若旧进程已被 `StopOld` 停止，则目标健康校验失败，需外部先拉起旧槽（一键升级适配器会在回滚时自行启动目标进程）。
+
+### 10.4 `lightmem-upgrade` 可选热替换接线（默认关闭）
+
+- 新增 `--bluegreen-config <path>`（apply/rollback 可用，plan 拒绝）。未提供时完全走第一层单进程停启/回滚路径，原有测试全部保持通过；`--bluegreen-config` 非空才进入热路径。
+- 配置要求：`control_url` 仅允许 loopback `http`；`token_file` 必须 0600 且内容 ≥16 字符；`expected_version` 缺省/`auto` 时取构建 `SourceCommit`；`slots.blue/green` 描述 upstream/command/env/dir/pid_file，命令占位符 `{binary}` `{staged_binary}` `{profile}` `{root}` `{slot}` `{writer_role}`；`rollback_slot` 可指定回滚目标。未知 JSON 字段拒绝。
+- 热路径 eligibility：仅当升级项全部是内核二进制 `t.BinaryPath` 与 `config`/`rc.conf` 时允许；MCP/其他二进制、`rc.d` 脚本、新 abilities 均拒绝（退回第一层或报错，不伪装零中断）。Preflight 在安装前查询网关 `/control/v1/status`，要求已 `taken_over`，否则在改动磁盘前失败（`ExitApplyFailed`）。
+- Apply 安装后：启动非 active 候选进程（`{writer_role}=standby`，写 0600 pidfile），轮询候选健康为 `standby_read_only`/只读/无后台/无 lease/版本匹配，调 `/control/v1/precheck` 刷新 generation，再调 `/control/v1/switch`；成功后不调用第一层 `Service.Stop/Start`，用响应 evidence/state 生成 Verification 并写入 manifest/report `HotSwitch`。
+- 热切换失败：调用适配器 `Rollback`（尝试启动/切回 rollback 目标）并仅恢复安装文件，不停止/启动第一层服务、不恢复数据库；状态为 `rolled_back`（`ExitRolledBack`）或 `rollback_failed`。显式 rollback 若 manifest 标记 `HotSwitch.Used`，必须提供 `--bluegreen-config`，先恢复文件再调网关回滚，不用第一层 stop/start。
+
+### 10.5 T-1270 测试与实测证据（macOS，Go 1.25，Python 3.12/pytest）
+
+- Go：`cd kernel && go test ./cmd/lightmem-gateway/... ./cmd/lightmem-upgrade/... -count=1` 全通过；新增 `control/switch_b3_test.go`（precheck 失败不改流量、慢在途 drain 后切流且仅 drain 后停旧、drain 超时回滚不杀旧/在途、handoff 失败保留旧 active、takeover + live rollback + 不健康回滚、错误 generation 不改状态）、`switchover/validator_test.go`（Pre/Post/Takeover/Rollback 正常与版本/写模式/后台/lease/角色/identity/鉴权/readyz/livez/旧记忆缺失/配置缺失分支）、`bluegreen_test.go` / `bluegreen_adapter_test.go` / `cli_bluegreen_test.go`（默认关闭保持第一层、hot 成功跳过 service stop/start、preflight 失败不安装、hot 失败自动回滚、显式 rollback 需配置、eligibility 拒绝 MCP/rc.d/新能力、配置 loopback/权限/未知字段校验、preflight 要求 taken_over）。
+- Python：`python -m pytest -q tests/test_lightmem_hot_upgrade.py` 实测 **9 passed in 29.62s**（会话内真实构建 gateway 与两份不同 BuildVersion 的 kernel 二进制，临时端口/临时 SQLite profile，不触碰生产数据/配置）：
+  1. 真实 gateway + 两个独立 PID 临时 upstream（真实 flock 写者租约、真实 SIGUSR2/SIGTERM）：并发 4 worker 读/写/12 块 chunked 流式 + 慢请求 + 空闲 keep-alive 跨真实 `/control/v1/switch`。实测 `duration_ms=1222`、`drain_ms=1131`、`drain_inflight=5`、`old_stopped=true`；慢请求与 12 块流式均从旧槽完整返回、首块延迟显著小于总时长（未缓冲）、旧进程在 drain 完成后退出、新请求全部落新槽、旧哨兵可读、新写可见、worker 0 错误（quiesce→晋升窄窗口的 `503 E_READ_ONLY` 重试成功）。
+  2. 参数化失败候选（readyz 503、livez 500、版本错误、候选未强制鉴权、healthz 慢 2.4s）：全部 `409 E_PRECHECK_FAILED`，流量保持旧槽、旧 active 仍 `read_write` 且持 lease、两进程均存活、失败证据落盘。
+  3. drain 超时：返回 `504 E_DRAIN_TIMEOUT`、`rolled_back=true`、`traffic_changed=false`、`phase=rolled_back`；旧进程存活、未被 kill，hang 请求在释放后仍完整返回；候选未被杀。
+  4. 显式回滚：旧进程忽略 SIGTERM 使 stop 超时（`old_stopped=false` + warning），随后 `/rollback` 成功切回旧槽并停掉新槽、旧记忆可读、证据 `kind=rollback`。
+  5. 真实内核二进制：old `v1-old`（active）与 new `v2-new`（standby）共享同一临时 SQLite profile/lease，经真实 gateway 维护窗口 takeover 后 switch；实测 `duration_ms=121`、`drain_ms=12`、`old_stopped=true`；候选自动晋升 writer（`standby_promoted`/lease true/read_write），旧哨兵记忆经网关可读，切换后新写经网关落库且可检索，旧进程退出、新进程保持运行，状态 `phase=switched`、`active_slot=green`。
+- 说明：测试子进程显式解除宿主 CI/agent shell 继承的被阻塞 SIGTERM/SIGUSR2 掩码后启动，确保信号路径可真实执行；这是测试启动夹具处理，不改变生产进程行为。
+
+### 10.6 边界与未测项
+
+- 未在 0.88 FreeBSD 真机运行真实二进制；未验证真实 PostgreSQL Family 双实例/复制延迟/连接池隔离/实际 schema 迁移元数据（compat 当前为纯 Go 契约与测试夹具）。
+- Solo/SQLite 同机文件库受 SQLite 单写锁约束，不承诺严格零中断；首次接管固定为维护窗口；网关/MCP 自身二进制升级不纳入零中断承诺。
+- drain 超时回滚后旧 active 处于只读（writer lease 已释放），网关不自动杀进程也不自动重新授予写权，需外部重启/后续机制恢复写；`/rollback` 不自动重启已被停止的旧进程（upgrade 适配器负责启动目标）。
+- 排空保证按 HTTP 连接级在途请求跟踪，不覆盖上游自有异步后台任务（quiesce 时后台任务由内核自身停止/等待）。

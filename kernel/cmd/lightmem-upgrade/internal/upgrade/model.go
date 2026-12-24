@@ -7,6 +7,7 @@
 package upgrade
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -175,6 +176,8 @@ type Options struct {
 	Enable      []string
 	DryRun      bool
 	OperationID string
+	// BlueGreenConfig 是可选的第二层蓝绿热替换配置；为空时保持第一层直接单进程路径不变。
+	BlueGreenConfig string
 }
 
 // OperationIDPattern 限制操作 ID 的安全形态（也用于拒绝路径穿越）。
@@ -405,32 +408,33 @@ type CapDelta struct {
 
 // Manifest 是每次 apply 的不可变审计元数据（版本化，严格解析）。
 type Manifest struct {
-	ManifestVersion int           `json:"manifest_version"`
-	OperationID     string        `json:"operation_id"`
-	Command         string        `json:"command"`
-	CreatedAt       string        `json:"created_at"`
-	UpdatedAt       string        `json:"updated_at,omitempty"`
-	FinishedAt      string        `json:"finished_at,omitempty"`
-	Root            string        `json:"root"`
-	Source          string        `json:"source,omitempty"`
-	Ref             string        `json:"ref,omitempty"`
-	Enable          []string      `json:"enable,omitempty"`
-	BackupDir       string        `json:"backup_dir,omitempty"`
-	Phase           string        `json:"phase,omitempty"`
-	Status          string        `json:"status"`
-	ExitCode        int           `json:"exit_code"`
-	Error           string        `json:"error,omitempty"`
-	Target          *Target       `json:"target,omitempty"`
-	Old             StateDigest   `json:"old"`
-	New             StateDigest   `json:"new"`
-	Capabilities    CapDelta      `json:"capabilities"`
-	Changes         *ChangeSet    `json:"changes,omitempty"`
-	Backups         *BackupResult `json:"backups,omitempty"`
-	Build           *BuildResult  `json:"build,omitempty"`
-	Verification    *Verification `json:"verification,omitempty"`
-	Rollback        *RollbackInfo `json:"rollback,omitempty"`
-	Phases          []PhaseRecord `json:"phases,omitempty"`
-	RollbackOf      string        `json:"rollback_of,omitempty"`
+	ManifestVersion int              `json:"manifest_version"`
+	OperationID     string           `json:"operation_id"`
+	Command         string           `json:"command"`
+	CreatedAt       string           `json:"created_at"`
+	UpdatedAt       string           `json:"updated_at,omitempty"`
+	FinishedAt      string           `json:"finished_at,omitempty"`
+	Root            string           `json:"root"`
+	Source          string           `json:"source,omitempty"`
+	Ref             string           `json:"ref,omitempty"`
+	Enable          []string         `json:"enable,omitempty"`
+	BackupDir       string           `json:"backup_dir,omitempty"`
+	Phase           string           `json:"phase,omitempty"`
+	Status          string           `json:"status"`
+	ExitCode        int              `json:"exit_code"`
+	Error           string           `json:"error,omitempty"`
+	Target          *Target          `json:"target,omitempty"`
+	Old             StateDigest      `json:"old"`
+	New             StateDigest      `json:"new"`
+	Capabilities    CapDelta         `json:"capabilities"`
+	Changes         *ChangeSet       `json:"changes,omitempty"`
+	Backups         *BackupResult    `json:"backups,omitempty"`
+	Build           *BuildResult     `json:"build,omitempty"`
+	Verification    *Verification    `json:"verification,omitempty"`
+	Rollback        *RollbackInfo    `json:"rollback,omitempty"`
+	HotSwitch       *HotSwitchResult `json:"hot_switch,omitempty"`
+	Phases          []PhaseRecord    `json:"phases,omitempty"`
+	RollbackOf      string           `json:"rollback_of,omitempty"`
 }
 
 // Plan 是 plan 阶段的只读预演结果。
@@ -446,25 +450,60 @@ type Plan struct {
 
 // Report 是 CLI 的标准输出（结构化报告；同时落盘到操作目录 report.json）。
 type Report struct {
-	Command      string        `json:"command"`
-	OperationID  string        `json:"operation_id,omitempty"`
-	OperationDir string        `json:"operation_dir,omitempty"`
-	Status       string        `json:"status"`
-	ExitCode     int           `json:"exit_code"`
-	Message      string        `json:"message,omitempty"`
-	Phase        string        `json:"phase,omitempty"`
-	Target       *Target       `json:"target,omitempty"`
-	Plan         *Plan         `json:"plan,omitempty"`
-	Changes      *ChangeSet    `json:"changes,omitempty"`
-	Backups      *BackupResult `json:"backups,omitempty"`
-	Build        *BuildResult  `json:"build,omitempty"`
-	Verification *Verification `json:"verification,omitempty"`
-	Rollback     *RollbackInfo `json:"rollback,omitempty"`
-	Phases       []PhaseRecord `json:"phases,omitempty"`
-	Error        string        `json:"error,omitempty"`
-	Warnings     []string      `json:"warnings,omitempty"`
-	StartedAt    string        `json:"started_at,omitempty"`
-	FinishedAt   string        `json:"finished_at,omitempty"`
+	Command      string           `json:"command"`
+	OperationID  string           `json:"operation_id,omitempty"`
+	OperationDir string           `json:"operation_dir,omitempty"`
+	Status       string           `json:"status"`
+	ExitCode     int              `json:"exit_code"`
+	Message      string           `json:"message,omitempty"`
+	Phase        string           `json:"phase,omitempty"`
+	Target       *Target          `json:"target,omitempty"`
+	Plan         *Plan            `json:"plan,omitempty"`
+	Changes      *ChangeSet       `json:"changes,omitempty"`
+	Backups      *BackupResult    `json:"backups,omitempty"`
+	Build        *BuildResult     `json:"build,omitempty"`
+	Verification *Verification    `json:"verification,omitempty"`
+	Rollback     *RollbackInfo    `json:"rollback,omitempty"`
+	HotSwitch    *HotSwitchResult `json:"hot_switch,omitempty"`
+	Phases       []PhaseRecord    `json:"phases,omitempty"`
+	Error        string           `json:"error,omitempty"`
+	Warnings     []string         `json:"warnings,omitempty"`
+	StartedAt    string           `json:"started_at,omitempty"`
+	FinishedAt   string           `json:"finished_at,omitempty"`
+}
+
+// HotSwitchRequest 是可选的蓝绿热替换请求（仅内核二进制/应用配置，默认关闭）。
+type HotSwitchRequest struct {
+	OperationID     string
+	ConfigPath      string
+	Target          *Target
+	Build           *BuildResult
+	Changes         *ChangeSet
+	ExpectedVersion string
+}
+
+// HotSwitchResult 是蓝绿热替换的结构化证据。
+type HotSwitchResult struct {
+	Used             bool          `json:"used"`
+	ControlURL       string        `json:"control_url,omitempty"`
+	FromSlot         string        `json:"from_slot,omitempty"`
+	Slot             string        `json:"slot,omitempty"`
+	ExpectedVersion  string        `json:"expected_version,omitempty"`
+	CandidatePIDFile string        `json:"candidate_pid_file,omitempty"`
+	Generation       uint64        `json:"generation,omitempty"`
+	Phase            string        `json:"phase,omitempty"`
+	DrainInflight    int64         `json:"drain_inflight,omitempty"`
+	DurationMS       int64         `json:"duration_ms,omitempty"`
+	RolledBack       bool          `json:"rolled_back,omitempty"`
+	Warnings         []string      `json:"warnings,omitempty"`
+	Verification     *Verification `json:"verification,omitempty"`
+}
+
+// HotSwitcher 是第二层蓝绿热替换的可选端口；未配置 --bluegreen-config 时 is never called.
+type HotSwitcher interface {
+	Preflight(ctx context.Context, req HotSwitchRequest) error
+	Switch(ctx context.Context, req HotSwitchRequest) (*HotSwitchResult, error)
+	Rollback(ctx context.Context, req HotSwitchRequest) (*HotSwitchResult, error)
 }
 
 // CapabilitiesDelta 计算 old→new 的能力差异。

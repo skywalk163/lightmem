@@ -137,13 +137,15 @@ func TestGatewayProcessUntakeoverAndControl(t *testing.T) {
 		t.Fatalf("precheck failed: status=%d body=%v", resp.StatusCode, pre)
 	}
 
-	// Takeover is explicitly refused in B1.
+	// First takeover requires the explicit maintenance-window confirmation (B3).
 	headers["X-Lightmem-Operation-Id"] = "op-proc-2"
 	headers["X-Lightmem-Generation"] = "1"
 	resp = waitHTTP(t, http.MethodPost, ctrlBase+"/takeover", headers, `{}`, 5*time.Second)
+	var takeover map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&takeover)
 	resp.Body.Close()
-	if resp.StatusCode != 501 {
-		t.Fatalf("takeover status = %d, want 501", resp.StatusCode)
+	if resp.StatusCode != http.StatusBadRequest || takeover["code"] != "E_MAINTENANCE_WINDOW_REQUIRED" {
+		t.Fatalf("takeover status=%d body=%v, want 400 E_MAINTENANCE_WINDOW_REQUIRED", resp.StatusCode, takeover)
 	}
 
 	// Graceful shutdown exits 0.

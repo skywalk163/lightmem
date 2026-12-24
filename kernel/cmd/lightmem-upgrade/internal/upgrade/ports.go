@@ -114,6 +114,8 @@ type Ports struct {
 	Service   ServiceManager
 	Verify    Verifier
 	Admin     AdminChecker
+	// HotSwitch is optional (second-layer blue/green); nil keeps first-layer direct path.
+	HotSwitch HotSwitcher
 }
 
 // DefaultTimeout 是单次操作的默认上下文超时上限（由 CLI 层按需覆盖）。

@@ -25,26 +25,45 @@ import (
 	"github.com/lightmem/kernel/cmd/lightmem-gateway/internal/control"
 	"github.com/lightmem/kernel/cmd/lightmem-gateway/internal/proxy"
 	"github.com/lightmem/kernel/cmd/lightmem-gateway/internal/state"
+	"github.com/lightmem/kernel/cmd/lightmem-gateway/internal/switchover"
 )
 
-const helpText = `lightmem-gateway — optional local blue/green entry for lightmem (B1 skeleton)
+const helpText = `lightmem-gateway — optional local blue/green entry for lightmem (B3)
 
 USAGE
   lightmem-gateway serve --listen <host:port> --control-listen <loopback:port>
                          --state-dir <dir> --token-file <0600-file>
                          --blue <loopback-host:port> --green <loopback-host:port>
+                         [--probe-token-file <0600-file>] [--expected-version <v>]
+                         [--sentinel-tenant <tenant>] [--sentinel-query <text>]
+                         [--sentinel-viewer <user>] [--require-old-memory]
+                         [--blue-pid-file <file>] [--green-pid-file <file>]
+                         [--drain-timeout 30s] [--handoff-timeout 15s]
+                         [--stop-timeout 10s]
   lightmem-gateway --help
 
-BEHAVIOUR (B1)
+BEHAVIOUR (B3)
   - Starts in explicit "untakeover" mode: the stable entry answers 503
-    gateway_not_taken_over and never contacts an upstream.
-  - Control plane binds loopback only, requires the control token, an explicit
-    operation id and the current state generation.
-  - Supported control calls: GET /control/v1/status, POST /control/v1/precheck,
-    POST /control/v1/switch/dry-run, POST /control/v1/rollback.
-  - Traffic switching and first takeover are NOT implemented in B1
-    (/control/v1/switch, /control/v1/takeover answer 501).
+    gateway_not_taken_over and never contacts an upstream until an explicit
+    maintenance-window POST /control/v1/takeover.
+  - Control plane binds loopback only; every call requires the control token,
+    an explicit operation id and the current state generation.
+  - GET  /control/v1/status
+  - POST /control/v1/precheck            record candidate health evidence
+  - POST /control/v1/switch/dry-run      read-only eligibility check
+  - POST /control/v1/takeover            one-time maintenance-window takeover
+  - POST /control/v1/switch              validate candidate (version/livez/readyz/
+                                         auth/routes/read-only sentinel/old memory/
+                                         same data identity/writer ownership), hand
+                                         ownership over (SIGUSR2 old when pid files
+                                         are configured), switch traffic, drain old
+                                         in-flight requests with a bounded timeout,
+                                         then stop old only after drain completes.
+  - POST /control/v1/rollback            return traffic to the rollback slot,
+                                         draining the current slot with bounded timeout.
   - Default direct deployment is untouched; this binary is never auto-started.
+  - Routine hot path covers kernel binary/application config only; gateway/MCP
+    binary upgrades are not covered by the zero-downtime promise.
 `
 
 type serveConfig struct {
@@ -54,6 +73,18 @@ type serveConfig struct {
 	tokenFile     string
 	blue          string
 	green         string
+
+	probeTokenFile  string
+	sentinelTenant  string
+	sentinelQuery   string
+	sentinelViewer  string
+	expectedVersion string
+	requireOldMem   bool
+	bluePIDFile     string
+	greenPIDFile    string
+	drainTimeout    time.Duration
+	handoffTimeout  time.Duration
+	stopTimeout     time.Duration
 }
 
 func main() {
@@ -84,6 +115,17 @@ func run(args []string) int {
 	fs.StringVar(&sc.tokenFile, "token-file", "", "control token file (0600, required)")
 	fs.StringVar(&sc.blue, "blue", "", "blue upstream loopback host:port (required)")
 	fs.StringVar(&sc.green, "green", "", "green upstream loopback host:port (required)")
+	fs.StringVar(&sc.probeTokenFile, "probe-token-file", "", "agent token file used for read-only auth/key-route/sentinel probes (0600)")
+	fs.StringVar(&sc.sentinelTenant, "sentinel-tenant", "", "tenant id used for the read-only search sentinel")
+	fs.StringVar(&sc.sentinelQuery, "sentinel-query", "", "query text used for the read-only search sentinel; must match an existing old memory for old-memory evidence")
+	fs.StringVar(&sc.sentinelViewer, "sentinel-viewer", "", "optional viewer id used for the read-only search sentinel")
+	fs.StringVar(&sc.expectedVersion, "expected-version", "", "default expected candidate build version")
+	fs.BoolVar(&sc.requireOldMem, "require-old-memory", false, "require the old-memory sentinel query to return at least one row before switching")
+	fs.StringVar(&sc.bluePIDFile, "blue-pid-file", "", "optional pid file for blue kernel (enables SIGUSR2 handoff and post-drain SIGTERM)")
+	fs.StringVar(&sc.greenPIDFile, "green-pid-file", "", "optional pid file for green kernel (enables SIGUSR2 handoff and post-drain SIGTERM)")
+	fs.DurationVar(&sc.drainTimeout, "drain-timeout", 30*time.Second, "bounded timeout for draining in-flight requests on the retiring slot")
+	fs.DurationVar(&sc.handoffTimeout, "handoff-timeout", 15*time.Second, "bounded timeout waiting for writer ownership handoff validation")
+	fs.DurationVar(&sc.stopTimeout, "stop-timeout", 10*time.Second, "bounded timeout waiting for the old process to exit after SIGTERM")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -122,10 +164,12 @@ func serve(sc serveConfig) error {
 	if err != nil {
 		return err
 	}
-	if st.TakenOver {
-		// B1 only implements explicit untakeover mode. Refuse rather than
-		// silently proxying or pretending a switch happened.
-		return errors.New("state is marked taken_over but B1 only supports explicit untakeover mode")
+	probeToken := ""
+	if sc.probeTokenFile != "" {
+		probeToken, err = config.LoadTokenFile(sc.probeTokenFile)
+		if err != nil {
+			return fmt.Errorf("probe token file: %w", err)
+		}
 	}
 
 	router, err := proxy.NewRouter(proxy.Options{
@@ -136,8 +180,33 @@ func serve(sc serveConfig) error {
 	if err != nil {
 		return err
 	}
-	if err := router.SetActive(false, ""); err != nil {
-		return err
+	if st.TakenOver {
+		if err := router.SetActive(true, st.ActiveSlot); err != nil {
+			return fmt.Errorf("restore taken_over active slot: %w", err)
+		}
+		log.Printf("[gateway] restored taken_over state: active_slot=%s generation=%d phase=%s", st.ActiveSlot, st.Generation, st.Phase)
+	} else {
+		if err := router.SetActive(false, ""); err != nil {
+			return err
+		}
+	}
+	pidFiles := map[state.Slot]string{
+		state.SlotBlue:  sc.bluePIDFile,
+		state.SlotGreen: sc.greenPIDFile,
+	}
+	var quiesceFn func(context.Context, state.Slot) error
+	var stopOldFn func(context.Context, state.Slot) error
+	if sc.bluePIDFile != "" || sc.greenPIDFile != "" {
+		quiesceFn = func(_ context.Context, slot state.Slot) error {
+			return switchover.QuiescePIDFile(pidFiles[slot])
+		}
+		stopOldFn = func(ctx context.Context, slot state.Slot) error {
+			timeout := sc.stopTimeout
+			if timeout <= 0 {
+				timeout = 10 * time.Second
+			}
+			return switchover.StopPIDFile(ctx, pidFiles[slot], timeout)
+		}
 	}
 	ctrl := &control.Server{
 		Store:  store,
@@ -147,6 +216,20 @@ func serve(sc serveConfig) error {
 			state.SlotBlue:  cfg.Blue.Addr,
 			state.SlotGreen: cfg.Green.Addr,
 		},
+		Validator: &switchover.Validator{
+			Token:            probeToken,
+			Tenant:           sc.sentinelTenant,
+			Query:            sc.sentinelQuery,
+			Viewer:           sc.sentinelViewer,
+			Timeout:          2 * time.Second,
+			RequireOldMemory: sc.requireOldMem,
+		},
+		ExpectedVersion: sc.expectedVersion,
+		DrainTimeout:    sc.drainTimeout,
+		HandoffTimeout:  sc.handoffTimeout,
+		StopTimeout:     sc.stopTimeout,
+		Quiesce:         quiesceFn,
+		StopOld:         stopOldFn,
 	}
 
 	frontLn, err := net.Listen("tcp", cfg.Listen)
@@ -181,7 +264,7 @@ func serve(sc serveConfig) error {
 
 	errCh := make(chan error, 2)
 	go func() {
-		log.Printf("[gateway] untakeover frontend listening on %s (direct deployment unchanged)", frontLn.Addr())
+		log.Printf("[gateway] frontend listening on %s (taken_over=%v active=%s)", frontLn.Addr(), st.TakenOver, st.ActiveSlot)
 		if err := frontSrv.Serve(frontLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}

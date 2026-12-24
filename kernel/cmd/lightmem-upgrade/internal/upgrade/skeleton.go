@@ -35,5 +35,6 @@ func DefaultPorts() Ports {
 		Service:   NewRealService(),
 		Verify:    NewRealVerifier(),
 		Admin:     osAdminChecker{},
+		HotSwitch: NewGatewayHotSwitcher(),
 	}
 }

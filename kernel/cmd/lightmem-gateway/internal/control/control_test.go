@@ -291,36 +291,32 @@ func TestConcurrentMutationsSingleWinner(t *testing.T) {
 	}
 }
 
-func TestSwitchAndTakeoverRefusedInB1(t *testing.T) {
+func TestSwitchAndTakeoverRequireExplicitInputsAndGeneration(t *testing.T) {
 	h := newHarness(t)
-	// Use a fresh op/gen valid combo; endpoints should refuse cleanly.
+	// Switch requires an explicit expected_version so /healthz 200 alone can never switch.
 	rec := h.do(http.MethodPost, "/control/v1/switch", `{"slot":"blue"}`, mutationHeaders("op-switch", 0))
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("switch status = %d", rec.Code)
+	if rec.Code != http.StatusBadRequest || decodeMap(t, rec)["code"] != "E_EXPECTED_VERSION_REQUIRED" {
+		t.Fatalf("switch missing version status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if m := decodeMap(t, rec); m["code"] != "E_SWITCH_NOT_IMPLEMENTED_B1" {
-		t.Fatalf("switch code = %v", m["code"])
-	}
+	// First takeover requires explicit maintenance-window confirmation.
 	rec = h.do(http.MethodPost, "/control/v1/takeover", `{}`, mutationHeaders("op-takeover", 0))
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("takeover status = %d", rec.Code)
+	if rec.Code != http.StatusBadRequest || decodeMap(t, rec)["code"] != "E_MAINTENANCE_WINDOW_REQUIRED" {
+		t.Fatalf("takeover status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if m := decodeMap(t, rec); m["code"] != "E_TAKEOVER_NOT_IMPLEMENTED_B1" {
-		t.Fatalf("takeover code = %v", m["code"])
-	}
-	// Auth still required on not-implemented endpoints.
-	rec = h.do(http.MethodPost, "/control/v1/switch", `{"slot":"blue"}`, map[string]string{"Authorization": "", HeaderOperation: "op-s2", HeaderGeneration: "0"})
+	// Auth still required.
+	rec = h.do(http.MethodPost, "/control/v1/switch", `{"slot":"blue","expected_version":"v2"}`, map[string]string{"Authorization": "", HeaderOperation: "op-s2", HeaderGeneration: "0"})
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated switch status = %d", rec.Code)
 	}
-	// Wrong generation rejected before not-implemented.
-	rec = h.do(http.MethodPost, "/control/v1/switch", `{"slot":"blue"}`, mutationHeaders("op-s3", 5))
-	if rec.Code != http.StatusNotImplemented {
-		// B1 switch handler doesn't compare generation beyond header syntax; it
-		// always refuses, which is safe (no side effect). Just assert no state change.
-		if rec.Code != http.StatusConflict {
-			t.Fatalf("unexpected status %d", rec.Code)
-		}
+	// Wrong generation rejected before doing any validation/switch.
+	rec = h.do(http.MethodPost, "/control/v1/switch", `{"slot":"blue","expected_version":"v2"}`, mutationHeaders("op-s3", 5))
+	if rec.Code != http.StatusConflict || decodeMap(t, rec)["code"] != "E_GENERATION_MISMATCH" {
+		t.Fatalf("stale switch status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// Untakeover switch with correct generation is refused until explicit takeover.
+	rec = h.do(http.MethodPost, "/control/v1/switch", `{"slot":"blue","expected_version":"v2"}`, mutationHeaders("op-s4", 0))
+	if rec.Code != http.StatusConflict || decodeMap(t, rec)["code"] != "E_NOT_TAKEN_OVER" {
+		t.Fatalf("untakeover switch status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	st, _ := h.store.Load()
 	if st.Generation != 0 || st.TakenOver {

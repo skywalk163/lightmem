@@ -26,11 +26,13 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lightmem/kernel/cmd/lightmem-gateway/internal/check"
 	"github.com/lightmem/kernel/cmd/lightmem-gateway/internal/proxy"
 	"github.com/lightmem/kernel/cmd/lightmem-gateway/internal/state"
+	"github.com/lightmem/kernel/cmd/lightmem-gateway/internal/switchover"
 )
 
 const (
@@ -52,6 +54,18 @@ type Server struct {
 	Slots        map[state.Slot]string // validated upstream per slot
 	Probe        func(ctx context.Context, upstream string, opts check.Options) check.Result
 	ProbeTimeout time.Duration
+
+	// B3 switch orchestration hooks/configuration.
+	Validator       switchover.SwitchValidator
+	ExpectedVersion string
+	DrainTimeout    time.Duration
+	HandoffTimeout  time.Duration
+	StopTimeout     time.Duration
+	PollInterval    time.Duration
+	Quiesce         func(ctx context.Context, slot state.Slot) error
+	StopOld         func(ctx context.Context, slot state.Slot) error
+
+	mu sync.Mutex
 }
 
 // Handler returns the control-plane routes.
@@ -61,8 +75,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/control/v1/precheck", s.handlePrecheck)
 	mux.HandleFunc("/control/v1/switch/dry-run", s.handleSwitchDryRun)
 	mux.HandleFunc("/control/v1/rollback", s.handleRollback)
-	mux.HandleFunc("/control/v1/switch", s.handleSwitchNotImplemented)
-	mux.HandleFunc("/control/v1/takeover", s.handleTakeoverNotImplemented)
+	mux.HandleFunc("/control/v1/switch", s.handleSwitch)
+	mux.HandleFunc("/control/v1/takeover", s.handleTakeover)
 	return s.requireAuth(mux)
 }
 
@@ -311,8 +325,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if st.TakenOver {
-		// Traffic switching is implemented in B3; refuse rather than pretend.
-		writeErr(w, http.StatusNotImplemented, "E_SWITCH_NOT_IMPLEMENTED_B1", "rollback of live traffic is not implemented in B1; gateway is taken over")
+		s.handleLiveRollback(w, r, opID, gen, target)
 		return
 	}
 	updated, err := s.Store.Mutate(&gen, opID, func(st *state.State) error {
@@ -333,28 +346,6 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		"target_slot":     target,
 		"state":           updated,
 	})
-}
-
-func (s *Server) handleSwitchNotImplemented(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeErr(w, http.StatusMethodNotAllowed, "E_METHOD", "POST required")
-		return
-	}
-	if _, _, ok := s.parseMutationHeaders(w, r); !ok {
-		return
-	}
-	writeErr(w, http.StatusNotImplemented, "E_SWITCH_NOT_IMPLEMENTED_B1", "traffic switching is not implemented in B1; this card only provides the gateway/control state skeleton")
-}
-
-func (s *Server) handleTakeoverNotImplemented(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeErr(w, http.StatusMethodNotAllowed, "E_METHOD", "POST required")
-		return
-	}
-	if _, _, ok := s.parseMutationHeaders(w, r); !ok {
-		return
-	}
-	writeErr(w, http.StatusNotImplemented, "E_TAKEOVER_NOT_IMPLEMENTED_B1", "first takeover is a controlled maintenance step and is not implemented in B1")
 }
 
 func (s *Server) parseMutationHeaders(w http.ResponseWriter, r *http.Request) (string, uint64, bool) {

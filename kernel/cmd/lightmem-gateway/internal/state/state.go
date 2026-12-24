@@ -24,6 +24,7 @@ const (
 	PhaseTakenOver  = "taken_over"
 	PhaseSwitching  = "switching"
 	PhaseDraining   = "draining"
+	PhaseSwitched   = "switched"
 	PhaseRolledBack = "rolled_back"
 	PhaseFailed     = "failed"
 
@@ -107,12 +108,43 @@ type RollbackPoint struct {
 
 // DrainState records bounded drain progress for the retiring slot.
 type DrainState struct {
-	Slot      Slot      `json:"slot"`
-	StartedAt time.Time `json:"started_at"`
-	Deadline  time.Time `json:"deadline"`
-	Inflight  int64     `json:"inflight"`
-	Completed bool      `json:"completed"`
-	Error     string    `json:"error,omitempty"`
+	Slot            Slot      `json:"slot"`
+	StartedAt       time.Time `json:"started_at"`
+	Deadline        time.Time `json:"deadline"`
+	Inflight        int64     `json:"inflight"`
+	InflightAtStart int64     `json:"inflight_at_start,omitempty"`
+	DurationMS      int64     `json:"duration_ms,omitempty"`
+	Completed       bool      `json:"completed"`
+	Error           string    `json:"error,omitempty"`
+}
+
+// SwitchCheck is one auditable switch validation item stored in state.
+type SwitchCheck struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// SwitchEvidence records a switch / takeover / rollback attempt.
+type SwitchEvidence struct {
+	Kind            string        `json:"kind,omitempty"` // switch | takeover | rollback
+	OperationID     string        `json:"operation_id,omitempty"`
+	FromSlot        Slot          `json:"from_slot,omitempty"`
+	ToSlot          Slot          `json:"to_slot,omitempty"`
+	ExpectedVersion string        `json:"expected_version,omitempty"`
+	Version         string        `json:"version,omitempty"`
+	DataIdentity    string        `json:"data_identity,omitempty"`
+	StartedAt       time.Time     `json:"started_at,omitempty"`
+	FinishedAt      time.Time     `json:"finished_at,omitempty"`
+	DurationMS      int64         `json:"duration_ms,omitempty"`
+	DrainMS         int64         `json:"drain_ms,omitempty"`
+	DrainInflight   int64         `json:"drain_inflight,omitempty"`
+	OldStopped      bool          `json:"old_stopped,omitempty"`
+	RolledBack      bool          `json:"rolled_back,omitempty"`
+	Checks          []SwitchCheck `json:"checks,omitempty"`
+	PostChecks      []SwitchCheck `json:"post_checks,omitempty"`
+	Warnings        []string      `json:"warnings,omitempty"`
+	Error           string        `json:"error,omitempty"`
 }
 
 // State is the complete durable switching state. It is versioned, validated on
@@ -126,6 +158,7 @@ type State struct {
 	Slots            map[Slot]*SlotRecord `json:"slots"`
 	Rollback         *RollbackPoint       `json:"rollback_point,omitempty"`
 	Draining         *DrainState          `json:"draining,omitempty"`
+	LastSwitch       *SwitchEvidence      `json:"last_switch,omitempty"`
 	LastOperationID  string               `json:"last_operation_id,omitempty"`
 	LastError        string               `json:"last_error,omitempty"`
 	RecentOperations []string             `json:"recent_operations,omitempty"`
@@ -170,6 +203,13 @@ func (s *State) Clone() *State {
 	if s.Draining != nil {
 		d := *s.Draining
 		cp.Draining = &d
+	}
+	if s.LastSwitch != nil {
+		e := *s.LastSwitch
+		e.Checks = append([]SwitchCheck(nil), s.LastSwitch.Checks...)
+		e.PostChecks = append([]SwitchCheck(nil), s.LastSwitch.PostChecks...)
+		e.Warnings = append([]string(nil), s.LastSwitch.Warnings...)
+		cp.LastSwitch = &e
 	}
 	if s.RecentOperations != nil {
 		cp.RecentOperations = append([]string(nil), s.RecentOperations...)

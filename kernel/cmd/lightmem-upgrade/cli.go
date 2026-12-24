@@ -15,8 +15,8 @@ const helpText = `lightmem-upgrade — lightmem 一键安全重启升级 (plan /
 
 USAGE
   lightmem-upgrade plan     --source <git-worktree> [--root <root>] [--ref <rev>] [--profile <file>] [--enable a,b] [--backup-dir <dir>]
-  lightmem-upgrade apply    --source <git-worktree> [--ref <rev>] [--root <root>] [--profile <file>] [--enable task-canvas,loadout-budget] [--backup-dir <dir>] [--dry-run]
-  lightmem-upgrade rollback <operation_id> [--root <root>] [--backup-dir <dir>]
+  lightmem-upgrade apply    --source <git-worktree> [--ref <rev>] [--root <root>] [--profile <file>] [--enable task-canvas,loadout-budget] [--backup-dir <dir>] [--dry-run] [--bluegreen-config <file>]
+  lightmem-upgrade rollback <operation_id> [--root <root>] [--backup-dir <dir>] [--bluegreen-config <file>]
   lightmem-upgrade --help
 
 COMMANDS
@@ -36,6 +36,11 @@ OPTIONS
   --backup-dir DIR   备份根目录（默认 <root>/var/backups/lightmem）
   --dry-run          仅 apply：等价于 plan，不改动任何东西
   --operation-id ID  rollback：操作 ID（也可作为位置参数传入）
+  --bluegreen-config FILE  可选（默认关闭）：第二层蓝绿热替换配置 JSON。
+                    仅在网关已接管（taken_over）后用于内核二进制/应用配置变更：
+                    验证候选、交接写者、切流、有界排空、回滚走网关控制面；
+                    不覆盖 MCP/网关自身二进制、rc.d 脚本变更或新能力启用；
+                    首次接管仍需显式维护窗口；不恢复生产数据、不自动迁移 schema。
 
 STATE / OUTPUT
   操作目录: <root>/var/upgrade/<operation_id>/   (manifest.json, report.json, log.txt; 0700)
@@ -57,13 +62,14 @@ type parsedArgs struct {
 }
 
 var valueFlags = map[string]bool{
-	"--source":       true,
-	"--root":         true,
-	"--ref":          true,
-	"--profile":      true,
-	"--enable":       true,
-	"--backup-dir":   true,
-	"--operation-id": true,
+	"--source":           true,
+	"--root":             true,
+	"--ref":              true,
+	"--profile":          true,
+	"--enable":           true,
+	"--backup-dir":       true,
+	"--operation-id":     true,
+	"--bluegreen-config": true,
 }
 
 func parseArgs(args []string) (parsedArgs, error) {
@@ -136,6 +142,11 @@ func parseArgs(args []string) (parsedArgs, error) {
 				pa.opts.BackupDir = val
 			case "--operation-id":
 				pa.opts.OperationID = val
+			case "--bluegreen-config":
+				if cmd == upgrade.CommandPlan {
+					return pa, fmt.Errorf("--bluegreen-config is only valid for apply/rollback")
+				}
+				pa.opts.BlueGreenConfig = val
 			}
 			continue
 		}

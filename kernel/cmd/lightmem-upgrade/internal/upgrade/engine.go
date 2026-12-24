@@ -355,13 +355,86 @@ func (e *Engine) runApply(ctx context.Context, opts Options, rep *Report) *Repor
 
 	services := servicesToRestart(cs, t)
 
+	hotEnabled := strings.TrimSpace(opts.BlueGreenConfig) != ""
+	var hotReq HotSwitchRequest
+	if hotEnabled {
+		if e.HotSwitch == nil {
+			e.finish(op, rep, tracker, StatusFailed, ExitApplyFailed, errors.New("blue/green hot switch requested but HotSwitch port is not configured"))
+			return rep
+		}
+		hotReq = HotSwitchRequest{
+			OperationID: op.ID,
+			ConfigPath:  opts.BlueGreenConfig,
+			Target:      t,
+			Build:       build,
+			Changes:     cs,
+		}
+		if herr := validateHotEligibility(t, cs, m.Capabilities); herr != nil {
+			_ = tracker.Do(PhaseInstall, "check blue/green hot path eligibility", func() error { return herr })
+			save()
+			e.finish(op, rep, tracker, StatusFailed, ExitApplyFailed, fmt.Errorf("blue/green hot path: %w", herr))
+			return rep
+		}
+		if herr := e.HotSwitch.Preflight(ctx, hotReq); herr != nil {
+			_ = tracker.Do(PhaseInstall, "blue/green hot path preflight", func() error { return herr })
+			save()
+			e.finish(op, rep, tracker, StatusFailed, ExitApplyFailed, fmt.Errorf("blue/green preflight: %w", herr))
+			return rep
+		}
+	}
+
 	// 6) install（同文件系统原子替换）
 	err = tracker.Do(PhaseInstall, "atomically install changed files", func() error {
 		return e.Install.Install(ctx, op, t, build, cs)
 	})
 	save()
 	if err != nil {
+		if hotEnabled {
+			e.rollbackAfterHotFailure(ctx, op, rep, tracker, hotReq, t, fmt.Errorf("install: %w", err))
+			return rep
+		}
 		e.rollbackAfterFailure(ctx, op, rep, tracker, t, services, fmt.Errorf("install: %w", err))
+		return rep
+	}
+
+	if hotEnabled {
+		var hotRes *HotSwitchResult
+		err = tracker.Do(PhaseRestart, "blue/green hot switch (validate candidate, hand off writer, switch traffic, drain old)", func() error {
+			res, herr := e.HotSwitch.Switch(ctx, hotReq)
+			if herr != nil {
+				return herr
+			}
+			if res == nil || !res.Used {
+				return errors.New("hot switch returned no result")
+			}
+			if res.Verification == nil || !res.Verification.OK {
+				return errors.New("hot switch verification failed")
+			}
+			hotRes = res
+			m.HotSwitch = res
+			rep.HotSwitch = res
+			m.Verification = res.Verification
+			rep.Verification = res.Verification
+			return nil
+		})
+		save()
+		if err != nil {
+			e.rollbackAfterHotFailure(ctx, op, rep, tracker, hotReq, t, fmt.Errorf("hot switch: %w", err))
+			return rep
+		}
+		err = tracker.Do(PhaseVerify, "verify blue/green candidate version, auth, sentinel and drain evidence", func() error {
+			if hotRes == nil || hotRes.Verification == nil || !hotRes.Verification.OK {
+				return errors.New("hot switch verification missing")
+			}
+			return nil
+		})
+		save()
+		if err != nil {
+			e.rollbackAfterHotFailure(ctx, op, rep, tracker, hotReq, t, fmt.Errorf("verify: %w", err))
+			return rep
+		}
+		e.finish(op, rep, tracker, StatusSucceeded, ExitOK, nil)
+		rep.Message = "upgrade applied via blue/green hot switch (kernel binary/application config only; gateway/MCP binary upgrades excluded)"
 		return rep
 	}
 
@@ -417,6 +490,98 @@ func (e *Engine) runApply(ctx context.Context, opts Options, rep *Report) *Repor
 	e.finish(op, rep, tracker, StatusSucceeded, ExitOK, nil)
 	rep.Message = "upgrade applied and verified"
 	return rep
+}
+
+// validateHotEligibility 限定蓝绿热替换只覆盖内核二进制与应用配置：不处理 MCP 二进制、
+// rc.d 服务脚本或新能力启用（这些仍走第一层维护窗口路径）。
+func validateHotEligibility(t *Target, cs *ChangeSet, caps CapDelta) error {
+	if len(caps.Added) > 0 {
+		return fmt.Errorf("new abilities %v are not covered by the blue/green routine path; use the default direct path", caps.Added)
+	}
+	kernelPath := ""
+	if t != nil && t.BinaryPath != "" {
+		kernelPath = filepath.Clean(t.BinaryPath)
+	}
+	for _, ch := range cs.Changes {
+		switch ch.Kind {
+		case "binary":
+			if kernelPath == "" || filepath.Clean(ch.Path) != kernelPath {
+				return fmt.Errorf("binary change %q is not the kernel binary %q; MCP/other binary upgrades are not covered by blue/green", ch.Path, kernelPath)
+			}
+		case "rc.d":
+			return fmt.Errorf("rc.d script change %q is not covered by blue/green (gateway/MCP/service script upgrades are not zero-downtime)", ch.Path)
+		case "config", "rc.conf":
+			// application configuration is allowed
+		default:
+			return fmt.Errorf("change kind %q (%s) is not covered by blue/green", ch.Kind, ch.Path)
+		}
+	}
+	return nil
+}
+
+// rollbackAfterHotFailure 回滚蓝绿热替换失败：先让网关/槽位回到旧槽（如已切流），
+// 再仅恢复程序与配置；不停止/重启第一层服务（旧进程按旧 inode 继续运行），数据永不回滚。
+func (e *Engine) rollbackAfterHotFailure(ctx context.Context, op *Operation, rep *Report, tracker *Tracker, req HotSwitchRequest, t *Target, cause error) {
+	m := op.Manifest
+	rb := &RollbackInfo{
+		Triggered:    true,
+		Reason:       e.Redactor.Redact(cause.Error()),
+		DataRestored: false,
+		StartedAt:    e.ts(),
+	}
+	op.Logf("hot path failure: %s -> rolling back blue/green traffic and program/config (data untouched)", rb.Reason)
+	var problems []string
+	var ver *Verification
+	hotOK := true
+	if e.HotSwitch != nil {
+		res, herr := e.HotSwitch.Rollback(ctx, req)
+		if herr != nil {
+			hotOK = false
+			problems = append(problems, fmt.Sprintf("hot rollback: %v", herr))
+		}
+		if res != nil {
+			if res.Verification != nil {
+				ver = res.Verification
+			}
+			if len(res.Warnings) > 0 {
+				problems = append(problems, res.Warnings...)
+			}
+		}
+	}
+	restoreOK := false
+	if err := e.Install.CheckRestore(ctx, op, t, m); err != nil {
+		problems = append(problems, fmt.Sprintf("check restore: %v", err))
+	} else if err := e.Install.Restore(ctx, op, t); err != nil {
+		problems = append(problems, fmt.Sprintf("restore: %v", err))
+	} else {
+		restoreOK = true
+	}
+	rb.Restored = restoreOK && hotOK
+	rb.Verified = ver != nil && ver.OK
+	if ver != nil {
+		rb.Checks = ver.Checks
+	}
+	rb.FinishedAt = e.ts()
+	if len(problems) > 0 {
+		rb.Error = e.Redactor.Redact(strings.Join(problems, "; "))
+	}
+	m.Rollback = rb
+	rep.Rollback = rb
+	rec := PhaseRecord{Phase: PhaseRollback, Status: PhaseOK, Detail: "automatic blue/green rollback (program/config only)", StartedAt: rb.StartedAt, FinishedAt: rb.FinishedAt}
+	if !rb.Restored || !rb.Verified {
+		rec.Status = PhaseFailed
+		rec.Error = rb.Error
+	}
+	if err := tracker.SetRollback(rec); err != nil {
+		op.Logf("record rollback phase: %v", err)
+	}
+	if rb.Restored && rb.Verified {
+		op.Logf("automatic blue/green rollback succeeded")
+		e.finish(op, rep, tracker, StatusRolledBack, ExitRolledBack, cause)
+	} else {
+		op.Logf("automatic blue/green rollback FAILED: %s", rb.Error)
+		e.finish(op, rep, tracker, StatusRollbackFailed, ExitRollbackFailed, cause)
+	}
 }
 
 // rollbackAfterFailure 在安装/重启/验证失败后自动回滚：只恢复程序与配置，不恢复数据。
@@ -583,30 +748,66 @@ func (e *Engine) runRollback(ctx context.Context, opts Options, rep *Report) *Re
 	var problems []string
 	restoreOK := false
 	startOK := true
-	if err := e.Install.CheckRestore(ctx, op, t, m); err != nil {
-		problems = append(problems, fmt.Sprintf("check restore: %v", err))
-	} else {
-		for i := len(services) - 1; i >= 0; i-- {
-			svc := services[i]
-			if serr := e.Service.Stop(ctx, t, svc); serr != nil {
-				problems = append(problems, fmt.Sprintf("stop %s: %v", svc, serr))
-			}
+	var ver *Verification
+	hotRollback := m.HotSwitch != nil && m.HotSwitch.Used
+	if hotRollback {
+		if e.HotSwitch == nil || strings.TrimSpace(opts.BlueGreenConfig) == "" {
+			return e.reject(rep, errors.New("operation used blue/green hot switch; --bluegreen-config is required for rollback"))
 		}
-		if rerr := e.Install.Restore(ctx, op, t); rerr != nil {
+		if err := e.Install.CheckRestore(ctx, op, t, m); err != nil {
+			problems = append(problems, fmt.Sprintf("check restore: %v", err))
+		} else if rerr := e.Install.Restore(ctx, op, t); rerr != nil {
 			problems = append(problems, fmt.Sprintf("restore: %v", rerr))
 		} else {
 			restoreOK = true
 		}
-		for _, svc := range services {
-			if serr := e.Service.Start(ctx, t, svc); serr != nil {
+		if restoreOK {
+			req := HotSwitchRequest{
+				OperationID: op.ID,
+				ConfigPath:  opts.BlueGreenConfig,
+				Target:      t,
+				Build:       m.Build,
+				Changes:     m.Changes,
+			}
+			res, herr := e.HotSwitch.Rollback(ctx, req)
+			if herr != nil {
 				startOK = false
-				problems = append(problems, fmt.Sprintf("start %s: %v", svc, serr))
+				problems = append(problems, fmt.Sprintf("hot rollback: %v", herr))
+			}
+			if res != nil {
+				if res.Verification != nil {
+					ver = res.Verification
+				}
+				if len(res.Warnings) > 0 {
+					problems = append(problems, res.Warnings...)
+				}
 			}
 		}
-	}
-	var ver *Verification
-	if restoreOK && startOK {
-		ver = e.verifyAfterRollback(ctx, t, m, services, &problems)
+	} else {
+		if err := e.Install.CheckRestore(ctx, op, t, m); err != nil {
+			problems = append(problems, fmt.Sprintf("check restore: %v", err))
+		} else {
+			for i := len(services) - 1; i >= 0; i-- {
+				svc := services[i]
+				if serr := e.Service.Stop(ctx, t, svc); serr != nil {
+					problems = append(problems, fmt.Sprintf("stop %s: %v", svc, serr))
+				}
+			}
+			if rerr := e.Install.Restore(ctx, op, t); rerr != nil {
+				problems = append(problems, fmt.Sprintf("restore: %v", rerr))
+			} else {
+				restoreOK = true
+			}
+			for _, svc := range services {
+				if serr := e.Service.Start(ctx, t, svc); serr != nil {
+					startOK = false
+					problems = append(problems, fmt.Sprintf("start %s: %v", svc, serr))
+				}
+			}
+		}
+		if restoreOK && startOK {
+			ver = e.verifyAfterRollback(ctx, t, m, services, &problems)
+		}
 	}
 	rb.Restored = restoreOK && startOK
 	rb.Verified = ver != nil && ver.OK
