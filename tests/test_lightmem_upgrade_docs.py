@@ -298,6 +298,31 @@ def test_entry_docs_sync_t1296_reverify_status_and_drop_stale_claims():
         for term in ("首次接管", "Solo SQLite", "schema", "多活", "soak"):
             assert term in text, f"{path.relative_to(ROOT)} 缺少 T-1296 适用边界：{term!r}"
 
+
+def test_write_gate_docs_match_actual_bounded_hold_semantics():
+    """T-1295 写门控按方法/路径挂起所有写，不识别幂等键；失败后已 quiesce 的槽不自动恢复写权。"""
+    design = ROOT / "docs" / "plans" / "lightmem-bluegreen-20261224.md"
+    for path in (UPGRADE_DOC, design):
+        text = _read(path)
+        for wrong in ("仅幂等写", "只对带幂等语义的写放行", "放行/重试"):
+            assert wrong not in text, f"{path.relative_to(ROOT)} 误述写门控为只放行幂等写或自动重试：{wrong!r}"
+        for term in (
+            "不检查幂等键",
+            "不自动重放",
+            "派发一次",
+            "E_WRITE_HANDOFF_QUEUE_FULL",
+            "E_WRITE_HANDOFF_TIMEOUT",
+            "E_WRITE_DRAIN_TIMEOUT",
+            "E_ROLLBACK_HANDOFF_FAILED",
+            "E_READ_ONLY",
+            "人工",
+        ):
+            assert term in text, f"{path.relative_to(ROOT)} 缺少写门控真实语义/失败边界：{term!r}"
+    upgrade = _read(UPGRADE_DOC)
+    assert "在当前 T-1271 **NO-GO** 状态下" not in upgrade
+    assert "T-1296 已在 0.88 隔离真机复验取得限定范围 GO" in upgrade
+
+
 @pytest.mark.parametrize("path", DOCS, ids=lambda p: str(p.relative_to(ROOT)))
 def test_no_overclaim_of_automatic_data_restore_or_zero_downtime(path: Path):
     text = _read(path)

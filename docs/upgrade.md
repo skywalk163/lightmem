@@ -226,11 +226,12 @@ lightmem-gateway serve \
 - `--sentinel-query` 必须能匹配到旧记忆（配合 `--require-old-memory`），用于证明切流后旧数据仍可读；不要把真实记忆正文写入日志或报告。
 - 两个 PID 文件用于 SIGUSR2 只读交接与排空后 SIGTERM；不配置 PID 文件会失去自动交接/停旧能力。
 - `--state-dir` 上使用 `control.lock`（flock）保证同机控制操作串行；不要把同一 state-dir 给多个网关实例并发写。
-- **写门控（T-1295）**：handoff 窗口内到达的写请求由网关有界排队，切流到新槽后再放行（仅幂等写，不重放非幂等写）；等待超过 `--write-hold-timeout` 或队列超过 `--write-max-queued` 才失败。写排空超时返回 `504 E_WRITE_DRAIN_TIMEOUT`（在 quiesce 前中止：不切流、旧槽保持可写）；回滚交接失败返回 `503 E_ROLLBACK_HANDOFF_FAILED`。
+- **写门控（T-1295）**：`CloseWriteGate` 后，网关把所有写请求（按方法和路径保守分类，包括无幂等键的写；不检查幂等键）在网关有界挂起：不读取或缓冲 body、不访问上游、不自动重放；读请求和只读 POST 白名单不受影响。每个挂起请求只在 `OpenWriteGate` 后向当时 active 槽派发一次（成功切流后是新写者；失败中止且未切流时是旧 active）。队列达到 `--write-max-queued`（默认 1024）返回 `503 E_WRITE_HANDOFF_QUEUE_FULL`（带 `Retry-After`），等待超过 `--write-hold-timeout`（默认 30s）返回 `504 E_WRITE_HANDOFF_TIMEOUT`；这两种情况请求未发送上游。客户端取消只移出队列，也不派发。客户端仍应为写请求使用幂等键以便自身安全重试，但幂等重试不计入零 5xx 达标。
+- **写交接失败边界**：旧槽仍有在途写时不会提前 quiesce；若在途写未在 `handoff_timeout_ms` 内完成，返回 `504 E_WRITE_DRAIN_TIMEOUT`，在 quiesce 前中止、不切流、旧槽保持可写，并重新开门。若旧写者已经 quiesce 后 post-handoff 验证或路由切换失败，或回滚交接失败返回 `503 E_ROLLBACK_HANDOFF_FAILED`，网关会记录警告并重新开门，但旧槽可能已只读且不会自动恢复其写所有权；此时挂起/新写请求可能由上游返回 `503 E_READ_ONLY`，需要人工处置/恢复，不能把这类故障路径当作常规零 5xx 承诺。
 
 ### 11.3 通过 `lightmem-upgrade --bluegreen-config` 使用（可选接线，默认关闭）
 
-第一层升级器提供显式蓝绿配置入口，**不传该参数时仍完全走 §1～§9 的第一层停启路径**；`plan` 拒绝 `--bluegreen-config`。在当前 T-1271 **NO-GO** 状态下，此入口同样不得用于 0.88 生产，仅作已实现契约记录：
+第一层升级器提供显式蓝绿配置入口，**不传该参数时仍完全走 §1～§9 的第一层停启路径**；`plan` 拒绝 `--bluegreen-config`。T-1296 已在 0.88 隔离真机复验取得限定范围 GO，但 0.88 生产仍未启用第二层；此入口同样不得用于 0.88 生产，仅作已实现契约记录：
 
 ```sh
 # 仅在网关已显式 takeover、且处于获批隔离/维护环境时使用；当前生产禁用
@@ -323,7 +324,7 @@ T-1271 最终真机隔离验收（`go_no_go=NO-GO`，`strict_zero_5xx_observed=f
 
 - **当前状态**：第二层可选实现已合入（含 T-1295 写门控修复）；**T-1271 历史 NO-GO（46 次 `503 E_READ_ONLY`）保留，T-1296 隔离真机复验 GO 仅限常规 switch/rollback 范围**。0.88 生产当前 `99f3c6b`（direct kernel 监听 `:18443`、MCP `:18444`）；无 gateway 进程、无 writer lease、无 state-dir 接管；默认不部署、不启用、不切生产。不要调用 `takeover`/`switch` 改变生产。
 - **首次接管**：未接管固定 503 `gateway_not_taken_over`；首次接管是一次性维护窗口，非零停机。
-- **客户端行为**：T-1271 曾在 handoff 窗口观测到 46 次 `503 E_READ_ONLY`；T-1295 修复后 T-1296 复验的常规 switch/rollback 未再出现 5xx。客户端仍应对写请求使用幂等键；在失败边界（如 `504 E_WRITE_DRAIN_TIMEOUT`，此时不切流、旧槽保持可写）或极端超时下可能收到 5xx，不得把 5xx 当作写成功。**客户端幂等重试不是“零 5xx”达标的替代品**，严格承诺仍要求原始 5xx=0。
+- **客户端行为**：T-1271 曾在 handoff 窗口观测到 46 次 `503 E_READ_ONLY`；T-1295 修复后 T-1296 复验的常规成功 switch/rollback 未再出现 5xx。客户端仍应对写请求使用幂等键；在失败边界（如 `504 E_WRITE_DRAIN_TIMEOUT`，此时不切流、旧槽保持可写；队列满/挂起超时返回 `E_WRITE_HANDOFF_QUEUE_FULL`/`E_WRITE_HANDOFF_TIMEOUT`；以及旧写者已 quiesce 后交接/路由失败可能由上游返回 `503 E_READ_ONLY`）下可能收到 5xx，不得把 5xx 当作写成功。若旧写者已在 quiesce 后交接失败，需保留 `state.json` 与日志，按受控维护窗口人工恢复唯一写者，不要同时以 `active` 启动两槽。**客户端幂等重试不是“零 5xx”达标的替代品**，严格承诺仍要求原始 5xx=0。
 - **单写者**：两槽必须共用同一 lease 文件，不能各自指向不同路径；lease 文件所在目录 0700；状态由内核写入 JSON（含 `pid`）；不要在运行中手工删除 lease 或同时以 `active` 启动两槽。
 - **数据兼容**：仅验证 PG Family 同 schema 的旧/新二进制共用同一数据源；不执行 schema 迁移；旧数据经新程序可读、新写数据经旧程序可读。跨大版本/不可逆迁移不在此能力内。
 - **升级范围**：只覆盖内核二进制/应用配置；网关自身与 MCP 二进制升级、MCP 工具协议回归不在第二层热替换范围（MCP 仅按第一层停起升级）。

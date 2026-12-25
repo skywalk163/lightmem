@@ -240,7 +240,7 @@ B1 测试覆盖：
 
 ### 10.2 切换、代理与 drain 契约
 
-- 网关 `proxy.Router` 维护单写者流量开关与在途计数；切流点（`Router.SetActive(true, newSlot)`）之后新请求全部走新槽，旧槽只负责完成已进入的请求。（T-1295 起网关在旧槽 quiesce 前对写请求加写门控：`CloseWriteGate` 后到达的写请求有界排队，切流到新槽后再 `OpenWriteGate` 放行/重试；在途写由旧槽完成后才 quiesce，T-1296 复验该类 503 已为 0，见 §11。）
+- 网关 `proxy.Router` 维护单写者流量开关与在途计数；切流点（`Router.SetActive(true, newSlot)`）之后新请求全部走新槽，旧槽只负责完成已进入的请求。（T-1295 起网关在旧槽 quiesce 前对写请求加写门控：`CloseWriteGate` 后到达的写请求有界排队，不读取或缓冲 body、不访问上游、不自动重放；`OpenWriteGate` 后每个挂起请求只向当时 active 槽派发一次，成功切流后是新写者，失败中止且未切流时是旧 active。在途写由旧槽完成后才 quiesce；T-1296 复验常规成功切换路径该类 503 为 0，见 §11。）
 - 切流后网关立即进入 `draining` 状态并持久化 rollback point（旧槽 + generation + operation id）。`DrainSlot` 按连接级跟踪在途请求（含慢响应、chunked/SSE 流式），等到计数归零才完成；空闲 keep-alive 连接被主动关闭，不阻塞退出；非幂等写请求不做自动重放，客户端看到的 `503 E_READ_ONLY` 仅在旧 active quiesce 后到候选晋升前的窄窗口可能出现。
 - `drain_timeout` 有界（请求可带 `drain_timeout_ms`，缺省 `--drain-timeout` 30s）。超时返回 `504 E_DRAIN_TIMEOUT`（其他 drain 错误 `500 E_DRAIN_FAILED`），此时**不停止旧进程、不 kill 在途请求**，流量切回旧槽，状态 `phase=rolled_back`、`rolled_back=true`、`traffic_changed=false`，并在 `last_switch.error` 记录原因；已在旧槽被 quiesce 的进程保持只读，写能力恢复需外部重启或后续机制（证据写入 warning `old slot was already quiesced; writer recovery may be required`）。
 - handoff 失败返回 `503 E_SWITCH_HANDOFF_FAILED`，保留旧 active 为 active，尝试将候选 quiesce 回只读，并记录 `post_checks` 与 warning。drain 成功后才调用 `StopOld`（`SIGTERM` 并等待退出，`--stop-timeout` 缺省 10s）；停止失败不逆转切换，只写 warning 且 `old_stopped=false`，绝不使用 `SIGKILL` 冒充排空。
@@ -284,8 +284,8 @@ B1 测试覆盖：
 
 ### 11.1 T-1295 修复（合入提交 `db0231c`）
 
-- 网关新增写门控：切换/回滚时旧槽在 quiesce 之前先 `CloseWriteGate`，handoff 窗口内到达的写请求在网关有界排队（`--write-max-queued` 默认 1024，`--write-hold-timeout` 默认 30s），待 router 切到新槽后 `OpenWriteGate` 放行/重试；只对带幂等语义的写放行，不重放非幂等写；`readOnlyPOSTPaths` 镜像内核白名单，读与只读 POST 不受门控影响。
-- 在途写：旧槽仍有在途写时不提前 quiesce，等旧写完成后才交接单写者所有权；排空超时则在 quiesce 前中止并返回 `504 E_WRITE_DRAIN_TIMEOUT`（不切流、旧槽保持 `read_write/active/lease`）；回滚交接失败返回 `503 E_ROLLBACK_HANDOFF_FAILED`。
+- 网关新增写门控：切换/回滚时旧槽在 quiesce 之前先 `CloseWriteGate`，handoff 窗口内到达的**所有写请求**（按方法和路径保守分类，不检查幂等键，包括无幂等键写）在网关有界挂起（`--write-max-queued` 默认 1024，`--write-hold-timeout` 默认 30s）；挂起期间不读取或缓冲 body、不访问上游、不自动重放。`OpenWriteGate` 后每个挂起请求只向当时 active 槽派发一次。队列满返回 `503 E_WRITE_HANDOFF_QUEUE_FULL`，挂起超时返回 `504 E_WRITE_HANDOFF_TIMEOUT`（两者均未发送上游）；客户端取消只移出队列、不派发。`readOnlyPOSTPaths` 镜像内核白名单，读与只读 POST 不受门控影响。
+- 在途写：旧槽仍有在途写时不提前 quiesce，等旧写完成后才交接单写者所有权；排空超时则在 quiesce 前中止并返回 `504 E_WRITE_DRAIN_TIMEOUT`（不切流、旧槽保持 `read_write/active/lease`）。若旧写者已经 quiesce 后 post-handoff 校验或路由切换失败，或回滚交接失败返回 `503 E_ROLLBACK_HANDOFF_FAILED`，网关会重新开门并记录 writer recovery 警告，但旧槽可能已只读且不会自动恢复其写所有权；随后写请求可能由上游返回 `503 E_READ_ONLY`，属于需人工恢复的故障路径，不属于常规零 5xx 承诺。
 - 证据字段：`last_switch.write_drain_ms`、`write_held_peak`；测试：`kernel/cmd/lightmem-gateway/internal/proxy/write_gate_test.go`、`internal/control/handoff_writes_test.go`、`tests/test_lightmem_hot_upgrade_handoff.py`（本地重复运行全过）、`tests/test_lightmem_hot_upgrade.py`。
 
 ### 11.2 T-1296 在 0.88 隔离真机复验结论：GO（限定范围）
