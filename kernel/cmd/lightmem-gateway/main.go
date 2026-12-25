@@ -39,7 +39,8 @@ USAGE
                          [--sentinel-viewer <user>] [--require-old-memory]
                          [--blue-pid-file <file>] [--green-pid-file <file>]
                          [--drain-timeout 30s] [--handoff-timeout 15s]
-                         [--stop-timeout 10s]
+                         [--stop-timeout 10s] [--write-hold-timeout 30s]
+                         [--write-max-queued 1024]
   lightmem-gateway --help
 
 BEHAVIOUR (B3)
@@ -54,13 +55,22 @@ BEHAVIOUR (B3)
   - POST /control/v1/takeover            one-time maintenance-window takeover
   - POST /control/v1/switch              validate candidate (version/livez/readyz/
                                          auth/routes/read-only sentinel/old memory/
-                                         same data identity/writer ownership), hand
-                                         ownership over (SIGUSR2 old when pid files
-                                         are configured), switch traffic, drain old
+                                         same data identity/writer ownership), pause
+                                         new writes at the gateway and wait for
+                                         in-flight writes on the old slot to finish,
+                                         hand ownership over (SIGUSR2 old when pid
+                                         files are configured), switch traffic, release
+                                         held writes to the new writer, drain old
                                          in-flight requests with a bounded timeout,
                                          then stop old only after drain completes.
-  - POST /control/v1/rollback            return traffic to the rollback slot,
-                                         draining the current slot with bounded timeout.
+                                         Held writes are bounded (queue + hold
+                                         timeout); overflow/timeout fail explicitly
+                                         and are never replayed or sent twice.
+  - POST /control/v1/rollback            validate the rollback target, pause writes,
+                                         quiesce the current writer, wait for the
+                                         target to be promoted writable, switch
+                                         traffic, release held writes, then drain and
+                                         stop the previous slot with bounded timeout.
   - Default direct deployment is untouched; this binary is never auto-started.
   - Routine hot path covers kernel binary/application config only; gateway/MCP
     binary upgrades are not covered by the zero-downtime promise.
@@ -74,17 +84,19 @@ type serveConfig struct {
 	blue          string
 	green         string
 
-	probeTokenFile  string
-	sentinelTenant  string
-	sentinelQuery   string
-	sentinelViewer  string
-	expectedVersion string
-	requireOldMem   bool
-	bluePIDFile     string
-	greenPIDFile    string
-	drainTimeout    time.Duration
-	handoffTimeout  time.Duration
-	stopTimeout     time.Duration
+	probeTokenFile   string
+	sentinelTenant   string
+	sentinelQuery    string
+	sentinelViewer   string
+	expectedVersion  string
+	requireOldMem    bool
+	bluePIDFile      string
+	greenPIDFile     string
+	drainTimeout     time.Duration
+	handoffTimeout   time.Duration
+	stopTimeout      time.Duration
+	writeHoldTimeout time.Duration
+	writeMaxQueued   int
 }
 
 func main() {
@@ -126,6 +138,8 @@ func run(args []string) int {
 	fs.DurationVar(&sc.drainTimeout, "drain-timeout", 30*time.Second, "bounded timeout for draining in-flight requests on the retiring slot")
 	fs.DurationVar(&sc.handoffTimeout, "handoff-timeout", 15*time.Second, "bounded timeout waiting for writer ownership handoff validation")
 	fs.DurationVar(&sc.stopTimeout, "stop-timeout", 10*time.Second, "bounded timeout waiting for the old process to exit after SIGTERM")
+	fs.DurationVar(&sc.writeHoldTimeout, "write-hold-timeout", proxy.DefaultWriteHoldTimeout, "bounded time a write request may be held at the gateway during a writer handoff before failing explicitly")
+	fs.IntVar(&sc.writeMaxQueued, "write-max-queued", proxy.DefaultMaxHeldWrites, "maximum number of write requests held at the gateway during a writer handoff before failing explicitly")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -173,9 +187,11 @@ func serve(sc serveConfig) error {
 	}
 
 	router, err := proxy.NewRouter(proxy.Options{
-		Blue:  cfg.Blue.Addr,
-		Green: cfg.Green.Addr,
-		Logf:  log.Printf,
+		Blue:             cfg.Blue.Addr,
+		Green:            cfg.Green.Addr,
+		WriteHoldTimeout: sc.writeHoldTimeout,
+		MaxHeldWrites:    sc.writeMaxQueued,
+		Logf:             log.Printf,
 	})
 	if err != nil {
 		return err

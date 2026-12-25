@@ -23,6 +23,10 @@ type fakeSwitchValidator struct {
 	takeover  switchover.Evidence
 	rollback  switchover.Evidence
 	postCalls atomic.Int64
+	// postFn, when set, overrides the fixed post-handoff evidence so tests can
+	// model a candidate that only becomes writable after the old writer is
+	// quiesced. slot is the candidate slot being validated.
+	postFn func(slot state.Slot) switchover.Evidence
 }
 
 func (f *fakeSwitchValidator) setPre(ok bool, detail string) {
@@ -68,6 +72,14 @@ func (f *fakeSwitchValidator) ValidatePre(ctx context.Context, oldUpstream, cand
 }
 func (f *fakeSwitchValidator) ValidatePostHandoff(ctx context.Context, oldUpstream, candidateUpstream, expectedVersion string, slot state.Slot) switchover.Evidence {
 	f.postCalls.Add(1)
+	f.mu.Lock()
+	fn := f.postFn
+	f.mu.Unlock()
+	if fn != nil {
+		ev := fn(slot)
+		ev.Slot = slot
+		return ev
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	ev := f.post

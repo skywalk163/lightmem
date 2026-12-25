@@ -910,6 +910,26 @@ def test_explicit_rollback_switches_back_to_old_slot(tmp_path, binaries):
         assert stack.blue.poll() is None
         s, hdrs, _ = stack.gateway_get(f"/search?tenant_id={TENANT}&q={SENTINEL_QUERY}&viewer={VIEWER}")
         assert s == 200 and hdrs.get("X-Upstream-Slot") == "green"
+        # B5 rollback contract: after a quiesce the old process never regains
+        # writer ownership, so the rollback target must be a promotable
+        # standby. Restart blue as standby on the same port (mirrors the
+        # documented rollback procedure) and wait for standby_read_only.
+        stack.blue.kill()
+        stack.blue.wait(timeout=5)
+        stack._start_fake("blue", stack.blue_port, {"version": "v1", "role": "standby"}, stack.blue_pid_file)
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            try:
+                h = stack.fake_health("blue")
+                if (h.get("writer_role") == "standby_read_only"
+                        and h.get("write_mode") == "read_only"
+                        and h.get("writer_lease_held") is False):
+                    break
+            except Exception:
+                pass
+            time.sleep(0.02)
+        else:
+            raise AssertionError(f"restarted blue standby not ready: {stack.fake_health('blue')}")
         rb_st, rb_body, _ = stack.control.rollback()
         assert rb_st == 200, f"rollback failed: {rb_st} {rb_body}"
         assert rb_body.get("rolled_back") is True and rb_body.get("traffic_changed") is True, rb_body
@@ -921,6 +941,9 @@ def test_explicit_rollback_switches_back_to_old_slot(tmp_path, binaries):
         assert s2 == 200 and hdrs2.get("X-Upstream-Slot") == "blue"
         rows = json.loads(stack.gateway_get(f"/search?tenant_id={TENANT}&q={SENTINEL_QUERY}&viewer={VIEWER}")[2])
         assert any(r["memory_id"] == "m-old-sentinel" for r in rows)
+        # Rolled-back old slot is the single writable writer again.
+        ws, wh, wb = stack.gateway_post("/memories", {"fact": "post-rollback-write visible"})
+        assert ws == 201 and wh.get("X-Upstream-Slot") == "blue", (ws, wh, wb)
         # Green (previous active) was stopped after rollback drain.
         stack.green.wait(timeout=5)
         assert stack.green.poll() is not None

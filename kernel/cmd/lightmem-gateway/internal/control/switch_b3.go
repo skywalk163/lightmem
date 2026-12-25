@@ -238,9 +238,64 @@ func (s *Server) handleSwitch(w http.ResponseWriter, r *http.Request) {
 	handoffTimeout := s.handoffTimeout(req.HandoffTimeoutMS)
 	drainTimeout := s.drainTimeout(req.DrainTimeoutMS)
 	stopTimeout := s.stopTimeout(req.StopTimeoutMS)
-	execCtx, cancel := context.WithTimeout(context.Background(), handoffTimeout+drainTimeout+stopTimeout+5*time.Second)
+	// B5: the write-drain wait and the post-handoff validation wait are each
+	// bounded by handoffTimeout, so the overall deadline allows both.
+	execCtx, cancel := context.WithTimeout(context.Background(), 2*handoffTimeout+drainTimeout+stopTimeout+5*time.Second)
 	defer cancel()
 	warnings := []string{}
+
+	// B5 write-handoff coordination: close the gateway write gate BEFORE the
+	// old writer is quiesced. While the gate is closed new write requests are
+	// held in a bounded queue at the gateway (never sent to the read-only old
+	// slot, never replayed); reads and read-only POSTs keep flowing. The gate
+	// is reopened after traffic is switched to the new writer, or on any
+	// failure path (deferred) so held requests are dispatched exactly once to
+	// whichever slot is then active.
+	s.Router.CloseWriteGate()
+	writeGateHeld := true
+	releaseWriteGate := func() {
+		if writeGateHeld {
+			s.Router.OpenWriteGate()
+			writeGateHeld = false
+		}
+	}
+	defer releaseWriteGate()
+	writeDrainStarted := time.Now()
+	wdCtx, wdCancel := context.WithTimeout(execCtx, handoffTimeout)
+	writeDrainErr := s.Router.WaitWriteInflight(wdCtx, oldSlot)
+	wdCancel()
+	writeDrainMS := time.Since(writeDrainStarted).Milliseconds()
+	if writeDrainErr != nil {
+		// Abort BEFORE quiescing: the old slot keeps its writer ownership and
+		// stays writable, and the gate reopens so held writes are accepted.
+		msg := "switch aborted before quiesce: in-flight writes on old slot did not finish within " + handoffTimeout.String() + ": " + writeDrainErr.Error()
+		warnings = append(warnings, "old slot was not quiesced; it remains active and writable")
+		now := time.Now().UTC()
+		updated, merr := s.Store.Mutate(nil, "", func(st *state.State) error {
+			st.Phase = state.PhaseFailed
+			st.ActiveSlot = oldSlot
+			st.LastError = msg
+			if st.LastSwitch != nil {
+				st.LastSwitch.FinishedAt = now
+				st.LastSwitch.DurationMS = now.Sub(started).Milliseconds()
+				st.LastSwitch.WriteDrainMS = writeDrainMS
+				st.LastSwitch.WriteHeldPeak = s.Router.PeakHeldWrites()
+				st.LastSwitch.Warnings = append(st.LastSwitch.Warnings, warnings...)
+				st.LastSwitch.Error = msg
+			}
+			return nil
+		})
+		if merr != nil {
+			warnings = append(warnings, "persist failure: "+merr.Error())
+			updated = switching
+		}
+		writeJSON(w, http.StatusGatewayTimeout, map[string]any{
+			"switched": false, "traffic_changed": false, "code": "E_WRITE_DRAIN_TIMEOUT",
+			"error": msg, "to_slot": slot, "from_slot": oldSlot,
+			"write_drain_ms": writeDrainMS, "evidence": updated.LastSwitch, "state": updated,
+		})
+		return
+	}
 
 	oldQuiesced := false
 	var post switchover.Evidence
@@ -274,6 +329,8 @@ func (s *Server) handleSwitch(w http.ResponseWriter, r *http.Request) {
 				st.LastSwitch.FinishedAt = now
 				st.LastSwitch.DurationMS = now.Sub(started).Milliseconds()
 				st.LastSwitch.PostChecks = toStateChecks(post.Checks)
+				st.LastSwitch.WriteDrainMS = writeDrainMS
+				st.LastSwitch.WriteHeldPeak = s.Router.PeakHeldWrites()
 				st.LastSwitch.Warnings = append(st.LastSwitch.Warnings, warnings...)
 				st.LastSwitch.Error = msg
 			}
@@ -305,6 +362,7 @@ func (s *Server) handleSwitch(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	releaseWriteGate()
 	switchedAt := time.Now().UTC()
 	inflightAtSwitch := s.Router.Inflight(oldSlot)
 	drainingState, err := s.Store.Mutate(nil, "", func(st *state.State) error {
@@ -371,6 +429,8 @@ func (s *Server) handleSwitch(w http.ResponseWriter, r *http.Request) {
 			if st.LastSwitch != nil {
 				st.LastSwitch.FinishedAt = drainFinished
 				st.LastSwitch.DurationMS = drainFinished.Sub(started).Milliseconds()
+				st.LastSwitch.WriteDrainMS = writeDrainMS
+				st.LastSwitch.WriteHeldPeak = s.Router.PeakHeldWrites()
 				st.LastSwitch.DrainMS = drainMS
 				st.LastSwitch.DrainInflight = inflightAtSwitch
 				st.LastSwitch.RolledBack = true
@@ -434,6 +494,8 @@ func (s *Server) handleSwitch(w http.ResponseWriter, r *http.Request) {
 		if st.LastSwitch != nil {
 			st.LastSwitch.FinishedAt = finished
 			st.LastSwitch.DurationMS = finished.Sub(started).Milliseconds()
+			st.LastSwitch.WriteDrainMS = writeDrainMS
+			st.LastSwitch.WriteHeldPeak = s.Router.PeakHeldWrites()
 			st.LastSwitch.DrainMS = drainMS
 			st.LastSwitch.DrainInflight = inflightAtSwitch
 			st.LastSwitch.OldStopped = oldStopped
@@ -639,16 +701,154 @@ func (s *Server) handleLiveRollback(w http.ResponseWriter, r *http.Request, opID
 		s.writeStoreError(w, err)
 		return
 	}
+	handoffTimeout := s.handoffTimeout(0)
 	drainTimeout := s.drainTimeout(0)
 	stopTimeout := s.stopTimeout(0)
-	execCtx, cancel := context.WithTimeout(context.Background(), drainTimeout+stopTimeout+5*time.Second)
+	// B5: write-drain wait and post-handoff promotion wait are each bounded by
+	// handoffTimeout, so the overall deadline allows both.
+	execCtx, cancel := context.WithTimeout(context.Background(), 2*handoffTimeout+drainTimeout+stopTimeout+5*time.Second)
 	defer cancel()
 	warnings := []string{}
 
-	if err := s.Router.SetActive(true, target); err != nil {
-		writeErr(w, http.StatusInternalServerError, "E_ROUTER_SWITCH_FAILED", "failed to activate rollback slot")
+	// B5: same write-path coordination as /control/v1/switch. Close the write
+	// gate and let in-flight writes on the current writer finish before it is
+	// quiesced; held writes are released exactly once after the target slot
+	// has been promoted writable and traffic has been switched to it.
+	s.Router.CloseWriteGate()
+	writeGateHeld := true
+	releaseWriteGate := func() {
+		if writeGateHeld {
+			s.Router.OpenWriteGate()
+			writeGateHeld = false
+		}
+	}
+	defer releaseWriteGate()
+	writeDrainStarted := time.Now()
+	wdCtx, wdCancel := context.WithTimeout(execCtx, handoffTimeout)
+	writeDrainErr := s.Router.WaitWriteInflight(wdCtx, current)
+	wdCancel()
+	writeDrainMS := time.Since(writeDrainStarted).Milliseconds()
+	if writeDrainErr != nil {
+		msg := "rollback aborted before quiesce: in-flight writes on current slot did not finish within " + handoffTimeout.String() + ": " + writeDrainErr.Error()
+		warnings = append(warnings, "current slot was not quiesced; it remains active and writable")
+		now := time.Now().UTC()
+		updated, merr := s.Store.Mutate(nil, "", func(st *state.State) error {
+			st.Phase = state.PhaseFailed
+			st.ActiveSlot = current
+			st.LastError = msg
+			if st.LastSwitch != nil {
+				st.LastSwitch.FinishedAt = now
+				st.LastSwitch.DurationMS = now.Sub(started).Milliseconds()
+				st.LastSwitch.WriteDrainMS = writeDrainMS
+				st.LastSwitch.WriteHeldPeak = s.Router.PeakHeldWrites()
+				st.LastSwitch.Warnings = append(st.LastSwitch.Warnings, warnings...)
+				st.LastSwitch.Error = msg
+			}
+			return nil
+		})
+		if merr != nil {
+			warnings = append(warnings, "persist failure: "+merr.Error())
+			updated = switching
+		}
+		writeJSON(w, http.StatusGatewayTimeout, map[string]any{
+			"rolled_back": false, "traffic_changed": false, "code": "E_WRITE_DRAIN_TIMEOUT",
+			"error": msg, "target_slot": target, "from_slot": current,
+			"write_drain_ms": writeDrainMS, "evidence": updated.LastSwitch, "state": updated,
+		})
 		return
 	}
+
+	currentQuiesced := false
+	if s.Quiesce != nil {
+		if err := s.Quiesce(execCtx, current); err != nil {
+			msg := "rollback failed: quiesce current slot " + string(current) + ": " + err.Error()
+			warnings = append(warnings, "current slot quiesce failed; writer ownership may still be held by the current slot")
+			now := time.Now().UTC()
+			updated, merr := s.Store.Mutate(nil, "", func(st *state.State) error {
+				st.Phase = state.PhaseFailed
+				st.ActiveSlot = current
+				st.LastError = msg
+				if st.LastSwitch != nil {
+					st.LastSwitch.FinishedAt = now
+					st.LastSwitch.DurationMS = now.Sub(started).Milliseconds()
+					st.LastSwitch.WriteDrainMS = writeDrainMS
+					st.LastSwitch.WriteHeldPeak = s.Router.PeakHeldWrites()
+					st.LastSwitch.Warnings = append(st.LastSwitch.Warnings, warnings...)
+					st.LastSwitch.Error = msg
+				}
+				return nil
+			})
+			if merr != nil {
+				warnings = append(warnings, "persist failure: "+merr.Error())
+				updated = switching
+			}
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"rolled_back": false, "traffic_changed": false, "code": "E_ROLLBACK_HANDOFF_FAILED",
+				"error": msg, "target_slot": target, "from_slot": current,
+				"evidence": updated.LastSwitch, "state": updated,
+			})
+			return
+		}
+		currentQuiesced = true
+	}
+
+	// Wait until the rollback target is actually the promoted single writer
+	// (writable, background tasks enabled, writer lease held) and the previous
+	// writer is read-only with no lease. No traffic is switched until then.
+	var post switchover.Evidence
+	post, handoffErr := s.waitPostHandoff(execCtx, currentUp, targetUp, ev.Version, target, handoffTimeout)
+	if handoffErr != nil {
+		if currentQuiesced {
+			warnings = append(warnings, "current slot was already quiesced; writer recovery may be required")
+		}
+		if s.Quiesce != nil {
+			if qerr := s.Quiesce(execCtx, target); qerr != nil {
+				warnings = append(warnings, "best-effort candidate quiesce: "+qerr.Error())
+			}
+		}
+		msg := "rollback handoff failed: " + handoffErr.Error()
+		now := time.Now().UTC()
+		updated, merr := s.Store.Mutate(nil, "", func(st *state.State) error {
+			st.Phase = state.PhaseFailed
+			st.ActiveSlot = current
+			st.LastError = msg
+			if st.LastSwitch != nil {
+				st.LastSwitch.FinishedAt = now
+				st.LastSwitch.DurationMS = now.Sub(started).Milliseconds()
+				st.LastSwitch.PostChecks = toStateChecks(post.Checks)
+				st.LastSwitch.WriteDrainMS = writeDrainMS
+				st.LastSwitch.WriteHeldPeak = s.Router.PeakHeldWrites()
+				st.LastSwitch.Warnings = append(st.LastSwitch.Warnings, warnings...)
+				st.LastSwitch.Error = msg
+			}
+			return nil
+		})
+		if merr != nil {
+			warnings = append(warnings, "persist failure: "+merr.Error())
+			updated = switching
+		}
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"rolled_back": false, "traffic_changed": false, "code": "E_ROLLBACK_HANDOFF_FAILED",
+			"error": msg, "target_slot": target, "from_slot": current,
+			"post_evidence": post, "evidence": updated.LastSwitch, "state": updated,
+		})
+		return
+	}
+
+	if err := s.Router.SetActive(true, target); err != nil {
+		updated, _ := s.Store.Mutate(nil, "", func(st *state.State) error {
+			st.Phase = state.PhaseFailed
+			st.ActiveSlot = current
+			st.LastError = "router switch failed: " + err.Error()
+			return nil
+		})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"rolled_back": false, "traffic_changed": false, "code": "E_ROUTER_SWITCH_FAILED",
+			"error": err.Error(), "state": updated,
+		})
+		return
+	}
+	releaseWriteGate()
 	switchedAt := time.Now().UTC()
 	inflight := s.Router.Inflight(current)
 	_, err = s.Store.Mutate(nil, "", func(st *state.State) error {
@@ -665,6 +865,9 @@ func (s *Server) handleLiveRollback(w http.ResponseWriter, r *http.Request, opID
 			rec.Role = "draining"
 			rec.Draining = true
 		}
+		if st.LastSwitch != nil {
+			st.LastSwitch.PostChecks = toStateChecks(post.Checks)
+		}
 		return nil
 	})
 	if err != nil {
@@ -677,7 +880,8 @@ func (s *Server) handleLiveRollback(w http.ResponseWriter, r *http.Request, opID
 	drainMS := drainFinished.Sub(switchedAt).Milliseconds()
 	if drainErr != nil {
 		_ = s.Router.SetActive(true, current)
-		msg := "rollback drain failed, traffic kept on current active slot: " + drainErr.Error()
+		warnings = append(warnings, "traffic returned to previous slot; its writer ownership was already handed off and requires external restoration")
+		msg := "rollback drain failed, traffic returned to previous slot: " + drainErr.Error()
 		updated, merr := s.Store.Mutate(nil, "", func(st *state.State) error {
 			st.ActiveSlot = current
 			st.Phase = state.PhaseFailed
@@ -697,8 +901,11 @@ func (s *Server) handleLiveRollback(w http.ResponseWriter, r *http.Request, opID
 			if st.LastSwitch != nil {
 				st.LastSwitch.FinishedAt = drainFinished
 				st.LastSwitch.DurationMS = drainFinished.Sub(started).Milliseconds()
+				st.LastSwitch.WriteDrainMS = writeDrainMS
+				st.LastSwitch.WriteHeldPeak = s.Router.PeakHeldWrites()
 				st.LastSwitch.DrainMS = drainMS
 				st.LastSwitch.DrainInflight = inflight
+				st.LastSwitch.Warnings = append(st.LastSwitch.Warnings, warnings...)
 				st.LastSwitch.Error = msg
 			}
 			return nil
@@ -753,6 +960,8 @@ func (s *Server) handleLiveRollback(w http.ResponseWriter, r *http.Request, opID
 		if st.LastSwitch != nil {
 			st.LastSwitch.FinishedAt = finished
 			st.LastSwitch.DurationMS = finished.Sub(started).Milliseconds()
+			st.LastSwitch.WriteDrainMS = writeDrainMS
+			st.LastSwitch.WriteHeldPeak = s.Router.PeakHeldWrites()
 			st.LastSwitch.DrainMS = drainMS
 			st.LastSwitch.DrainInflight = inflight
 			st.LastSwitch.OldStopped = oldStopped

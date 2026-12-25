@@ -137,6 +137,8 @@ type SwitchEvidence struct {
 	StartedAt       time.Time     `json:"started_at,omitempty"`
 	FinishedAt      time.Time     `json:"finished_at,omitempty"`
 	DurationMS      int64         `json:"duration_ms,omitempty"`
+	WriteDrainMS    int64         `json:"write_drain_ms,omitempty"`
+	WriteHeldPeak   int           `json:"write_held_peak,omitempty"`
 	DrainMS         int64         `json:"drain_ms,omitempty"`
 	DrainInflight   int64         `json:"drain_inflight,omitempty"`
 	OldStopped      bool          `json:"old_stopped,omitempty"`
