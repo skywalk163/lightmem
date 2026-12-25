@@ -1,11 +1,11 @@
-# lightmem 升级手册（第一层一键安全重启；第二层可选蓝绿，当前 NO-GO）
+# lightmem 升级手册（第一层一键安全重启；第二层可选蓝绿，T-1296 隔离复验 GO·仅限复验范围，0.88 生产未启用）
 
 > 适用范围：**FreeBSD rc.d（`192.168.0.88` 为第一层真机验收目标）** 上的 `lightmem-kernel` / `lightmem-mcp` 同机升级。
 > 第一层（§1～§10）只做「备份 → 隔离构建 → 原子替换程序/配置 → 受控停止/启动 → 验证 → 失败自动回滚」；
 > **不是蓝绿热更新，不是零停机，不做数据库 schema 迁移，默认不覆盖数据库或归档**。
-> 第二层（§11）是**可选的实验性蓝绿网关/切流能力**（T-1268～T-1270 已实现），但 **T-1271 真机验收结论为 NO-GO**：持续写流量在 handoff 窗口实测到 `503 E_READ_ONLY`，未达到“常规切换无 5xx”承诺。**默认不部署、不启用、不切生产；不得宣称 0.88 当前支持生产热更新。**
+> 第二层（§11）是**可选的蓝绿网关/切流能力**（T-1268～T-1270 已实现，T-1295 修复 handoff 窗口写请求 5xx）。**T-1271 隔离真机验收历史结论为 NO-GO**：持续写流量在 handoff 窗口实测到 46 次 `503 E_READ_ONLY`，未达到“常规切换无 5xx”承诺；**修复后 T-1296 在 0.88 隔离真机复验为 GO（仅限常规 switch/rollback 范围）**：主流量 829 请求与回滚流量 367 请求原始读写 5xx=0、断连=0、单写者 0 违反，两次 switch 与两次 rollback 全部 200。**已知边界**：首次接管仍是维护窗口；网关/MCP 自身二进制升级不保零停机；Solo SQLite 不承诺严格零中断；schema 迁移不自动执行；多活/跨机负载均衡/长时 soak 未测。**默认不部署、不启用、不切生产（0.88 生产仍为 direct kernel `:18443`）；不得宣称 0.88 当前支持生产热更新，也不得宣称 0.88 已启用第二层。**
 >
-> 状态说明：T-1261～T-1271 及真机修复 T-1276～T-1278 已合入；第一层 0.88 真机升级/回滚演练由 T-1267 执行并记录（`docs/plans/lightmem-safe-upgrade-results.md`，**第一层有条件 GO**）；第二层 0.88 隔离验收由 T-1271 执行并记录（`docs/plans/lightmem-bluegreen-results.md`，**第二层 NO-GO**）。本文是操作手册，不代表 0.88 已启用第二层。
+> 状态说明：T-1261～T-1271、真机修复 T-1276～T-1278，以及 T-1295（handoff 写门控修复）/T-1296（0.88 真机复验）/T-1297（文档与状态守卫同步）已合入；第一层 0.88 真机升级/回滚演练由 T-1267 执行并记录（`docs/plans/lightmem-safe-upgrade-results.md`，**第一层有条件 GO**）；第二层 0.88 隔离验收由 T-1271 执行并记录（`docs/plans/lightmem-bluegreen-results.md`，**历史 NO-GO**），修复后复验由 T-1296 执行并追加在同一报告 §10（**GO，限定范围**）。本文是操作手册，不代表 0.88 已启用第二层。
 
 ## 1. 一条命令的上线步骤（0.88 / FreeBSD rc.d）
 
@@ -148,11 +148,11 @@ sudo /home/skywalk/bin/lightmem-upgrade rollback op-20261224t010203z-abc123
 4. **执行**：`sudo /home/skywalk/bin/lightmem-upgrade apply --source /home/skywalk/dswork/lightmem`（需要新能力才加 `--enable ...`，且先做 PG 真机验证）。
 5. **收尾核验**：记录退出码与操作 ID；查看 `report.json` 的 `verification.checks`（`kernel_livez` / `kernel_readyz` / `kernel_healthz` / `kernel_version` / `kernel_auth_*` / `sentinel_cleanup` / 如纳入则 `mcp_*`）；再按 `integrations/lims-088-rc.d/README.md` 跑重启自证与鉴权矩阵。
 6. **回滚**：如升级后业务验收不通过，用 `sudo /home/skywalk/bin/lightmem-upgrade rollback <操作ID>`（仍只回滚程序/配置，不还原库）；回滚失败按 §5.3 人工处置并保留报告。
-7. **真机验收状态**：0.88 第一层端到端升级/故障注入回滚演练结果见 `docs/plans/lightmem-safe-upgrade-results.md`（T-1267，有条件 GO）；第二层蓝绿隔离验收结果见 `docs/plans/lightmem-bluegreen-results.md`（T-1271，**NO-GO**）。不要把第一层的 GO 当成第二层已通过，也不要把本文与第二层代码合并状态当成 0.88 已启用蓝绿。
+7. **真机验收状态**：0.88 第一层端到端升级/故障注入回滚演练结果见 `docs/plans/lightmem-safe-upgrade-results.md`（T-1267，有条件 GO）；第二层蓝绿隔离验收结果见 `docs/plans/lightmem-bluegreen-results.md`（T-1271 原始 **NO-GO**，handoff 窗口 46 次 `503 E_READ_ONLY`；T-1295 修复后 T-1296 复验 **GO**，仅限常规 switch/rollback 范围，见该报告 §10）。不要把第一层的 GO 或 T-1296 限定范围复验 GO 当成生产启用，也不要把本文与第二层代码合并状态当成 0.88 已启用蓝绿。
 
 ## 10. 第一层未测范围与已知限制
 
-- **蓝绿/热替换不属第一层**：第一层升级是「停旧→换文件→启新」的维护窗口重启，会短暂中断服务；不存在零停机或双实例切流。第二层可选组件与验收见 §11，当前 **NO-GO**、默认不启用。
+- **蓝绿/热替换不属第一层**：第一层升级是「停旧→换文件→启新」的维护窗口重启，会短暂中断服务；不存在零停机或双实例切流。第二层可选组件与验收见 §11：T-1271 历史 **NO-GO**，T-1296 隔离真机复验 **GO（限定范围）**，0.88 生产仍默认不启用。
 - **Linux/systemd 范围**：状态机与 rc.d 接线在 FreeBSD 15.1 上跑 Go/POSIX 测试；`manuals/linux-setup.md` 的 systemd 手工升级仍保留为未接入本工具的模式，Linux 真机未用本工具验收，不宣称支持 systemd 一键升级。
 - **无预编译 FreeBSD 发布包**：第一层从源码重建；release 打包/签名不在本层承诺内，不要把不存在的预编译包当现成能力。
 - **数据恢复边界**：自动回滚永不恢复数据库/归档；PG/SQLite 备份有隔离恢复演练记录，但生产恢复是独立人工批准流程（维护窗口、停机/一致性确认）。
@@ -162,9 +162,9 @@ sudo /home/skywalk/bin/lightmem-upgrade rollback op-20261224t010203z-abc123
 - **旧版回滚兼容**：如果升级前运行的是早于 livez/readyz 鉴权豁免的旧内核（如 0.88 验收前 `0cea65fd...`），自动回滚后旧版可能对就绪探测返回 401，导致回滚验证失败、退出码 11，需要人工恢复/验证；从已支持该豁免的版本回滚的演练不覆盖此风险。详见 `docs/plans/lightmem-safe-upgrade-results.md` §4。
 - **失败取证**：任何测试/真机演练都应保留操作目录与备份；不要在未确认 manifest 终态前手工删除操作目录。
 
-## 11. 第二层：可选蓝绿热替换（实验性；当前验收 NO-GO，禁止用于生产）
+## 11. 第二层：可选蓝绿热替换（T-1296 隔离真机复验 GO·限定范围；0.88 生产未启用，禁止用于生产）
 
-> **先看结论**：T-1268～T-1270 已实现可选网关、单写者 lease、PG 兼容门槛、蓝绿切流/排空/回滚与 `--bluegreen-config`；T-1271 在 0.88 真机隔离环境（真实 PG Family 克隆库、真实 Go/FreeBSD 二进制与网关）验收的最终结论是 **NO-GO**。读路径、慢请求、排空、单写者、权限/数据兼容与回滚通过，但持续混合读写期间在 handoff 窗口观测到 **46 次写请求 `503 E_READ_ONLY`**，未达到“常规切换无 5xx”承诺。**当前不部署、不接管、不切 0.88 生产；不得声称已支持零停机热更新。** 完整证据与未测边界见 `docs/plans/lightmem-bluegreen-results.md`。
+> **先看结论**：T-1268～T-1270 已实现可选网关、单写者 lease、PG 兼容门槛、蓝绿切流/排空/回滚与 `--bluegreen-config`；T-1295 在网关增加写门控（handoff 窗口内写请求有界排队、排空超时中止，`--write-hold-timeout` 默认 30s、`--write-max-queued` 默认 1024、失败码 `504 E_WRITE_DRAIN_TIMEOUT`）修复 T-1271 暴露的 handoff 窗口写请求 5xx。**T-1271 在 0.88 真机隔离环境（真实 PG Family 克隆库、真实 Go/FreeBSD 二进制与网关）的历史验收结论为 NO-GO**：读路径、慢请求、排空、单写者、权限/数据兼容与回滚通过，但持续混合读写期间在 handoff 窗口观测到 **46 次写请求 `503 E_READ_ONLY`**（914/914 逻辑成功，46 次为原始 5xx 且均靠客户端幂等重试成功），未达到“常规切换无 5xx”承诺。**修复后 T-1296 在 0.88 隔离真机复验（被测提交 `db0231c`；旧槽 `v1-old-d117177`/`d117177`，新槽 `v2-new-db0231c`/`db0231c`，网关 `db0231c`；FreeBSD 15.1 / Go 1.25.14；scratch PG 克隆库 + loopback 端口，未触碰生产 `18443/18444`）结论为 GO（仅限本次复验范围）**：主流量 829 请求（`200`=497、`201`=332、5xx=0、断连=0、意外状态码=0）与回滚流量 367 请求（`200`=221、`201`=146、5xx=0、断连=0）全部成功；两次 `switch` 与两次 `rollback` 全部 200；慢 recall 200（34,693 bytes 含 sentinel）、慢写由旧版本完成 201；单写者 134 次采样 0 违反；幂等重复 0（重放 `idempotent_noop`）；`production_untouched=true`。**边界**：首次接管仍是维护窗口；网关/MCP 自身二进制升级不保零停机；Solo SQLite 不承诺严格零中断；schema 迁移不自动执行；多活/跨机负载均衡/长时 soak 未测；回滚要求旧二进制 standby 就绪、不恢复数据库/归档、不做 schema 降级。**0.88 生产仍未启用：不部署、不接管、不切生产，禁止用于生产入口；不得声称已支持生产热更新或零停机已上线。** 完整历史 NO-GO 证据与 T-1296 复验证据见 `docs/plans/lightmem-bluegreen-results.md`（§6/§8 为 T-1271 原文，§10 为修复后复验）。
 
 ### 11.1 组件与边界
 
@@ -216,7 +216,8 @@ lightmem-gateway serve \
   --blue-pid-file /run/lightmem/blue.pid --green-pid-file /run/lightmem/green.pid \
   --sentinel-tenant <tenant> --sentinel-query "<existing-memory-query>" \
   --sentinel-viewer <viewer> --require-old-memory \
-  --drain-timeout 30s --handoff-timeout 15s --stop-timeout 10s
+  --drain-timeout 30s --handoff-timeout 15s --stop-timeout 10s \
+  --write-hold-timeout 15s --write-max-queued 1024
 ```
 
 说明：
@@ -225,6 +226,7 @@ lightmem-gateway serve \
 - `--sentinel-query` 必须能匹配到旧记忆（配合 `--require-old-memory`），用于证明切流后旧数据仍可读；不要把真实记忆正文写入日志或报告。
 - 两个 PID 文件用于 SIGUSR2 只读交接与排空后 SIGTERM；不配置 PID 文件会失去自动交接/停旧能力。
 - `--state-dir` 上使用 `control.lock`（flock）保证同机控制操作串行；不要把同一 state-dir 给多个网关实例并发写。
+- **写门控（T-1295）**：handoff 窗口内到达的写请求由网关有界排队，切流到新槽后再放行（仅幂等写，不重放非幂等写）；等待超过 `--write-hold-timeout` 或队列超过 `--write-max-queued` 才失败。写排空超时返回 `504 E_WRITE_DRAIN_TIMEOUT`（在 quiesce 前中止：不切流、旧槽保持可写）；回滚交接失败返回 `503 E_ROLLBACK_HANDOFF_FAILED`。
 
 ### 11.3 通过 `lightmem-upgrade --bluegreen-config` 使用（可选接线，默认关闭）
 
@@ -241,7 +243,7 @@ sudo /home/skywalk/bin/lightmem-upgrade apply \
 - 适用资格（fail-closed）：只有内核二进制、`config`、`rc.conf` 可走热路径；纳入 MCP/其他二进制、`rc.d` 脚本或新能力时拒绝，不能伪装成零中断。
 - 执行序列：安装前向网关 `/control/v1/status` 预检，必须已 `taken_over`，否则在改动磁盘前失败；安装后启动非 active 候选（`{writer_role}=standby` + 0600 pidfile），轮询候选成为 `standby_read_only`/只读/无后台/无 lease/版本匹配，再调 `/control/v1/precheck` 刷新 generation 并调用 `/control/v1/switch`；成功后不调用第一层 `Service.Stop/Start`，把切换 evidence/state 写入 `HotSwitch` 报告。
 - 失败/回滚：热切换失败由适配器尝试启动/切回回滚目标并仅恢复安装文件，状态 `rolled_back` 或 `rollback_failed`，不恢复数据库；显式回滚若 manifest 标记 `HotSwitch.Used`，必须带 `--bluegreen-config` 先恢复文件再调网关回滚，不走第一层 stop/start。
-- 注意：T-1270 的隔离/SQLite 测试 `tests/test_lightmem_hot_upgrade.py`（9 passed）覆盖了该接线、失败候选、drain 超时与回滚，但**不包含严格零 5xx 的强写压测**；T-1271 真机 PG 验收已证实 handoff 写 503 存在，因此不能以 T-1270 测试通过替代 T-1271 的 GO 门槛。
+- 注意：T-1270 的隔离/SQLite 测试 `tests/test_lightmem_hot_upgrade.py` 与 T-1295 新增的 `tests/test_lightmem_hot_upgrade_handoff.py`（写门控/交接窗口）覆盖该接线、失败候选、drain 超时与回滚，但**不包含 0.88 真机强写压测**；第二层是否可以放行只能依据 0.88 真机证据（T-1271 历史 NO-GO 与 T-1296 修复后复验 GO 均见 `docs/plans/lightmem-bluegreen-results.md`），不能用单元/隔离测试通过替代真机复验。
 
 ### 11.4 控制面与首次接管（一次性维护窗口）
 
@@ -276,7 +278,7 @@ curl -sS -H "Authorization: Bearer <control-token>" \
 
 切换前置条件（`dry-run`/`switch` 都会校验，失败返回 409/503 类错误且不改流量）：目标槽已 precheck、`/livez`、`/readyz` 均 200、版本为候选版本、处于只读待命、后台任务已禁用；两槽 `data_identity` 一致；旧数据/哨兵缺失时拒绝切换。旧槽切前必须是唯一 lease 持有者的 active 写者。
 
-### 11.5 实际验收摘要与当前故障（必须遵守）
+### 11.5 实际验收摘要（T-1271 历史 NO-GO；T-1296 修复后复验 GO·限定范围）
 
 T-1271 最终真机隔离验收（`go_no_go=NO-GO`，`strict_zero_5xx_observed=false`）：
 
@@ -288,7 +290,19 @@ T-1271 最终真机隔离验收（`go_no_go=NO-GO`，`strict_zero_5xx_observed=f
 - 回滚：旧程序以 standby 拉起后 `rollback` 200（770ms），旧程序晋升写者、green 退出；旧程序可读新程序期间写入并成功写回读；回滚期间 358 次只读流量 `0` 个 5xx。
 - 生产：验收前后 `lims_dsh` 500 行、kinds、PID/版本不变（`production_untouched=true`）；scratch 库已 drop。
 
-**未达标根因**：切换序列先对旧槽 SIGUSR2 进入只读并释放 lease，再切 router；handoff 窗口内新到写请求仍被路由到已只读的旧槽，返回 `503 E_READ_ONLY`。这是安全的拒绝（不是数据丢失/双写），但确实是真实 5xx，不符合“常规切换零 5xx”。当前网关未在该窗口做写请求缓冲/内部重试；T-1271 不允许改实现，需另开实现卡修复后重验。**因此当前不得用本手册流程对生产做蓝绿切换。**
+**T-1296 修复后真机复验（`go_no_go=GO`，`strict_zero_5xx_observed=true`，`run_tag=t1296-20261225082455-7e4d78`，2026-12-25，报告 §10）**：
+
+- 被测版本/环境：T-1295 修复提交 `db0231c`；旧槽 `d117177`（`v1-old-d117177`）、新槽 `db0231c`（`v2-new-db0231c`）、网关 `db0231c`；0.88 `fb98` FreeBSD 15.1-RELEASE-p1 / Go 1.25.14 / Python 3.12.13；scratch PG 克隆库 `lm_t1295_20261225082449_ad33` 结束 `dropped=true`，loopback 隔离端口；验收命令 `python3.12 /tmp/t1295/accept.py` 返回 0、`ACCEPTANCE_OK`；证据 `/var/tmp/lightmem-bluegreen-t1295/evidence.json`（0600）。
+- 主负载（6 keep-alive worker 混合读写，跨 switch#1 → rollback#1 → switch#2，7200.7ms）：逻辑 `829/829`，原始 `200`=497（读）、`201`=332（写）、**5xx=0**、0 断连、0 意外状态码、0 重试；整体 p50 11.94 / p95 159.12 / p99 554.35ms（读 p95 16.98 / p99 49.59；写 p50 44.32 / p95 330.55 / p99 1027.54）。
+- 回滚窗口负载（持续混合读写覆盖最终显式 rollback#2 → blue，2841.9ms）：逻辑 `367/367`，原始 `200`=221、`201`=146、**5xx=0**、0 断连；p50 12.02 / p95 134.5 / p99 349.9ms；回滚后旧程序唯一可写（lease pid 56757），旧程序可读新版本写入的数据且可写回读。
+- 过渡耗时（全部 200、`traffic_changed=true`、`old_stopped=true`、`warnings=[]`）：switch#1 1571.2ms（write_drain 642ms / drain 227ms / write_held_peak 6 / drain_inflight 1）；rollback#1 1477.3ms（56/211/6，standby 就绪 297.4ms）；switch#2 1122.2ms（32/63/6，standby 就绪 421.4ms）；rollback#2 996.9ms（52/53/6，standby 就绪 197.2ms）。首次 takeover 74.6ms（`zero_downtime_claim=false`）；未接管入口仍 `503 gateway_not_taken_over`。
+- 慢请求：跨 switch#1 的 recall 半截 body 请求 200、34,693 bytes、含 sentinel（总 2324.1ms，补齐后 52.5ms 完成）；半截 body 写请求保持期间旧槽未被提前 quiesce（`blue_not_quiesced_while_slow_write_pending=true`），最终由旧版本完成 201。
+- 单写者与幂等：四次过渡 134 次采样 0 违反（`both_lease_true=0, both_bg_enabled=0, both_write_mode_rw=0`，每次 1 次 `ConnectionRefusedError` 为旧进程退出后的末端探测）；`duplicate_memory_ids=0`、`duplicate_idempotency_keys=0`；幂等重放返回 `200 idempotent_noop` 且 SQL 仅 1 行；SQL 精确一致（主负载 332、回滚 146、run_tag 485、`final_memories=985`）。
+- 失败边界（真机隔离范围）：错误 `expected_version` → 409 `E_PRECHECK_FAILED`（仍 blue 可写）；在途写 + `handoff_timeout_ms=800` → 504 `E_WRITE_DRAIN_TIMEOUT`（1030ms，未 quiesce，仍 blue 可写，在途写最终 201）；回滚目标缺失 → 409 `E_ROLLBACK_TARGET_UNHEALTHY`（仍 green 可写）。候选未就绪/慢/lease 冲突等分支由 T-1295 Go 单测与隔离黑盒测试覆盖，本次真机未逐一重放。
+- 生产：前后基线逐字段一致，`production_untouched=true`。
+- **适用边界**：GO 仅覆盖经网关的 kernel 二进制常规 switch/rollback；首次接管仍是一次性维护窗口；网关/MCP 自身二进制升级、schema 迁移、Solo SQLite 严格零中断、多活/跨机负载均衡、长时 soak（本次负载约 7.2s+2.8s、6 worker、1,196 请求）均未验证或不在承诺内；回滚要求旧二进制已在目标槽以 standby 就绪，不恢复数据库/归档、不做 schema 降级；证据绑定本次 scratch 库与二进制 sha，重建/升级后需重跑。
+
+**未达标根因（T-1271 历史，已由 T-1295 修复）**：切换序列先对旧槽 SIGUSR2 进入只读并释放 lease，再切 router；handoff 窗口内新到写请求仍被路由到已只读的旧槽，返回 `503 E_READ_ONLY`。这是安全的拒绝（不是数据丢失/双写），但确实是真实 5xx，不符合“常规切换零 5xx”。T-1295 已在网关增加写门控修复该窗口（handoff 期间写请求有界排队、切流后放行；在途写由旧槽完成后才 quiesce），T-1296 复验确认该类 503 已为 0。**但 0.88 生产入口仍未启用第二层，不得用本手册流程对生产做蓝绿切换。**
 
 ### 11.6 回滚与失败处理
 
@@ -303,15 +317,15 @@ T-1271 最终真机隔离验收（`go_no_go=NO-GO`，`strict_zero_5xx_observed=f
 
 回滚成功后流量切回旧槽，旧程序自动从 `standby_read_only` 晋升为写者（`read_write`，后台任务重新启用），green 被排空并停止；状态记录 `phase=rolled_back`、`active_slot=blue`。回滚**只切程序与流量，不恢复数据库/归档，不做 schema 降级**；新旧槽必须指向同一数据源且数据身份一致，否则拒绝/失败。若旧程序未以 standby 启动、健康不通过、身份不一致或回滚中断，保留 `state.json`、证据日志与操作 ID，按受控维护窗口人工处置后重新走 precheck/rollback，不要手工伪造 state 或强杀在途进程。
 
-另注：本次仅验证了回滚期间**只读流量**零 5xx；写流量在回滚窗口是否也会遇到旧槽只读拒绝尚未做混合压测证明，需修复 handoff 写路径后一并覆盖。
+另注：T-1271 仅验证了回滚期间**只读流量**零 5xx；T-1296 复验已用**持续混合读写**覆盖最终显式 `rollback` 窗口（367 请求：`200`=221、`201`=146、0 个 5xx、0 断连、0 幂等重复、单写者 0 违反），回滚后旧程序唯一可写且数据可读可写。回滚仍然只切程序与流量，不恢复数据库/归档、不做 schema 降级，并要求旧二进制已在目标槽以 standby 就绪。
 
 ### 11.7 运维注意与限制
 
-- **当前状态**：第二层为实验性、NO-GO；0.88 生产仍为 direct kernel 监听 `:18443`（验收时版本 `99f3c6b...`），MCP `:18444`；无 gateway 进程、无 writer lease、无 state-dir 接管。不要调用 `takeover`/`switch` 改变生产。
+- **当前状态**：第二层可选实现已合入（含 T-1295 写门控修复）；**T-1271 历史 NO-GO（46 次 `503 E_READ_ONLY`）保留，T-1296 隔离真机复验 GO 仅限常规 switch/rollback 范围**。0.88 生产当前 `99f3c6b`（direct kernel 监听 `:18443`、MCP `:18444`）；无 gateway 进程、无 writer lease、无 state-dir 接管；默认不部署、不启用、不切生产。不要调用 `takeover`/`switch` 改变生产。
 - **首次接管**：未接管固定 503 `gateway_not_taken_over`；首次接管是一次性维护窗口，非零停机。
-- **客户端行为**：若未来修复并获批试用，在 handoff 窗口仍可能看到 `503 E_READ_ONLY`（当前实测 46 次）；客户端必须仅对写请求按幂等键重试，不能把它当作写成功。读路径未观测到 5xx。**该重试不是“零 5xx”达标的替代品**，生产承诺仍要求 0 个 5xx。
+- **客户端行为**：T-1271 曾在 handoff 窗口观测到 46 次 `503 E_READ_ONLY`；T-1295 修复后 T-1296 复验的常规 switch/rollback 未再出现 5xx。客户端仍应对写请求使用幂等键；在失败边界（如 `504 E_WRITE_DRAIN_TIMEOUT`，此时不切流、旧槽保持可写）或极端超时下可能收到 5xx，不得把 5xx 当作写成功。**客户端幂等重试不是“零 5xx”达标的替代品**，严格承诺仍要求原始 5xx=0。
 - **单写者**：两槽必须共用同一 lease 文件，不能各自指向不同路径；lease 文件所在目录 0700；状态由内核写入 JSON（含 `pid`）；不要在运行中手工删除 lease 或同时以 `active` 启动两槽。
 - **数据兼容**：仅验证 PG Family 同 schema 的旧/新二进制共用同一数据源；不执行 schema 迁移；旧数据经新程序可读、新写数据经旧程序可读。跨大版本/不可逆迁移不在此能力内。
 - **升级范围**：只覆盖内核二进制/应用配置；网关自身与 MCP 二进制升级、MCP 工具协议回归不在第二层热替换范围（MCP 仅按第一层停起升级）。
 - **可观测与审计**：操作必须带唯一 `X-Lightmem-Operation-Id`；state 目录 0700、state 与 token 文件 0600；日志/报告不得打印 token、请求正文、记忆正文或数据库口令。验收后应保留 `evidence.json` 与相关日志（0600），不要修改证据来让结论变成 GO。
-- **后续门槛**：先由主控另开实现卡修复 handoff 写请求 5xx（或批准变更承诺边界，但不能由验收卡私改），再在 0.88 真机重新验收：要求原始写 5xx=0、读 5xx=0、连接错误=0、慢请求 200 完整、单写者 0 违反、回滚成功、生产未变，并同时取得 GO 后才可讨论生产启用。
+- **后续门槛**：T-1296 已在 0.88 隔离真机复验取得限定范围 GO（原始读写 5xx=0、连接错误=0、慢请求 200/201 完整、单写者 0 违反、回滚混合流量达标、生产未变）。若要在 0.88 生产启用第二层，仍需主控另行批准、维护窗口与生产切换演练：0.88 生产当前 `99f3c6b` 不支持 `-writer-role`/SIGUSR2，需先用第一层升级到支持该能力的构建，再按 §11.4 执行首次接管（维护窗口）→ precheck → switch，并保留回滚与证据；不得把复验 GO 当作生产已启用或首次接管零停机。

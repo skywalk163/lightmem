@@ -23,6 +23,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS_DOC = ROOT / "docs" / "plans" / "lightmem-bluegreen-results.md"
 UPGRADE_DOC = ROOT / "docs" / "upgrade.md"
+DESIGN_DOC = ROOT / "docs" / "plans" / "lightmem-bluegreen-20261224.md"
 
 INSTALL_PREFIX = Path("/usr/local/lightmem")
 KERNEL_BIN = INSTALL_PREFIX / "lightmem-kernel"
@@ -839,7 +840,7 @@ def test_docs_do_not_leak_credentials_or_tokens():
     )
     bearer_value = re.compile(r"(?i)Bearer\s+(?!<)[A-Za-z0-9._~+/-]{16,}")
     private_key = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
-    for path in (RESULTS_DOC, UPGRADE_DOC):
+    for path in (RESULTS_DOC, UPGRADE_DOC, DESIGN_DOC):
         text = _read(path)
         assert not secret_assignment.search(text), f"{path.name} 含疑似口令赋值"
         assert not bearer_value.search(text), f"{path.name} 含疑似真实 Bearer token"
@@ -890,6 +891,85 @@ def test_fixture_numbers_match_results_doc():
     }
     for name, value in checks.items():
         assert value in text, f"结果文档未记录 fixture 值 {name}={value!r}"
+
+
+def test_upgrade_doc_and_design_doc_sync_t1296_reverify_status():
+    """T-1297：用户手册与设计文档同步 T-1296 限定范围 GO，同时保留 T-1271 历史 NO-GO；生产门禁不放宽。"""
+    upgrade = _read(UPGRADE_DOC)
+    design = _read(DESIGN_DOC)
+
+    # 升级手册：保留 T-1271 历史事实与原始数字，同时写入 T-1296 复验结论与边界。
+    for term in (
+        "T-1271",
+        "46 次 `503 E_READ_ONLY`",
+        "914/914",
+        "production_untouched=true",
+        "0.88 生产当前 `99f3c6b`",
+        "T-1295",
+        "T-1296",
+        "T-1297",
+        "GO（仅限",
+        "db0231c",
+        "d117177",
+        "829",
+        "367",
+        "5xx=0",
+        "134 次采样 0 违反",
+        "idempotent_noop",
+        "34,693",
+        "1571.2ms",
+        "1477.3ms",
+        "996.9ms",
+    ):
+        assert term in upgrade, f"升级手册缺少 T-1296 复验同步事实：{term!r}"
+
+    # 适用边界必须写明（GO 不得被写成无条件/生产启用）。
+    for term in (
+        "首次接管仍是维护窗口",
+        "网关/MCP 自身二进制升级不保零停机",
+        "Solo SQLite 不承诺严格零中断",
+        "schema 迁移不自动执行",
+        "多活",
+        "soak",
+        "回滚要求旧二进制 standby 就绪",
+        "不恢复数据库/归档",
+    ):
+        assert term in upgrade, f"升级手册缺少 T-1296 复验适用边界：{term!r}"
+
+    # 生产门禁未放宽：手册仍禁止用于生产、仍要求生产未启用、仍保留否定式声明。
+    assert "禁止用于生产" in upgrade
+    assert "0.88 生产未启用" in upgrade
+    assert "不得宣称 0.88 当前支持生产热更新" in upgrade
+    assert "不代表 0.88 已启用第二层" in upgrade
+    assert "第二层已通过生产发布门禁" not in upgrade.replace("不宣称第二层已通过生产发布门禁", "")
+    assert "可以生产切换" not in upgrade
+
+    # 设计文档：状态块与 §11 与 T-1296 结果一致，且保留 T-1271 历史与边界。
+    for term in (
+        "T-1271 隔离真机验收历史结论为 NO-GO",
+        "46 次 `503 E_READ_ONLY`",
+        "T-1295",
+        "T-1296",
+        "T-1297",
+        "GO（仅限常规 switch/rollback 范围",
+        "5xx=0",
+        "134 次写者采样 0 违反",
+        "production_untouched=true",
+        "lm_t1295_20261225082449_ad33",
+        "dropped=true",
+        "首次接管仍是维护窗口",
+        "Solo SQLite 严格零中断",
+        "schema 迁移",
+        "多活",
+        "soak",
+        "不恢复数据库/归档",
+        "不做 schema 降级",
+        "0.88 生产未启用",
+    ):
+        assert term in design, f"设计文档缺少 T-1296 同步事实/边界：{term!r}"
+    assert "禁止用于生产" in design
+    assert "第二层已通过生产发布门禁" not in design.replace("不宣称第二层已通过生产发布门禁", "")
+    assert "可以生产切换" not in design
 
 
 # ---------------------------------------------------------------------------

@@ -20,6 +20,8 @@ CLI_GO = ROOT / "kernel" / "cmd" / "lightmem-upgrade" / "cli.go"
 MODEL_GO = ROOT / "kernel" / "cmd" / "lightmem-upgrade" / "internal" / "upgrade" / "model.go"
 
 DOCS = [UPGRADE_DOC, GETTING_STARTED, LINUX_SETUP, RC_README]
+README = ROOT / "README.md"
+ENTRY_DOCS = [README, GETTING_STARTED, LINUX_SETUP, RC_README]
 
 
 def _read(path: Path) -> str:
@@ -135,6 +137,39 @@ def test_upgrade_doc_backup_verification_rollback_and_limits_are_truthful():
     # 明确否定蓝绿/热更新，而不是把「热更新」当能力宣传
     assert "不是蓝绿热更新" in text or "不是**零停机" in text or "不是蓝绿" in text
 
+    # T-1271 历史 NO-GO 与原始数字保留；T-1296 复验 GO 与限定边界同步（T-1297）。
+    for term in ("T-1271", "46 次 `503 E_READ_ONLY`", "914/914", "production_untouched=true"):
+        assert term in text, f"手册丢失 T-1271 历史 NO-GO 事实：{term!r}"
+    for term in (
+        "T-1295",
+        "T-1296",
+        "T-1297",
+        "GO（仅限",
+        "db0231c",
+        "829",
+        "367",
+        "5xx=0",
+        "134 次采样 0 违反",
+        "idempotent_noop",
+        "34,693",
+    ):
+        assert term in text, f"手册缺少 T-1296 复验同步事实：{term!r}"
+    for term in (
+        "首次接管仍是维护窗口",
+        "网关/MCP 自身二进制升级不保零停机",
+        "Solo SQLite 不承诺严格零中断",
+        "schema 迁移不自动执行",
+        "多活",
+        "soak",
+    ):
+        assert term in text, f"手册缺少 T-1296 复验适用边界：{term!r}"
+    # 生产门禁未放宽。
+    assert "禁止用于生产" in text
+    assert "0.88 生产未启用" in text
+    assert "不得宣称 0.88 当前支持生产热更新" in text
+    assert "第二层已通过生产发布门禁" not in text.replace("不宣称第二层已通过生产发布门禁", "")
+    assert "可以生产切换" not in text
+
 
 def test_docs_exit_codes_and_commands_match_go_implementation():
     doc = _read(UPGRADE_DOC)
@@ -232,6 +267,36 @@ def test_rc_readme_links_runbook_and_documents_rc_auth_ability_contracts():
     # 相对链接目标存在
     assert (RC_README.parent / "../../docs/upgrade.md").resolve() == UPGRADE_DOC.resolve()
 
+
+def test_entry_docs_sync_t1296_reverify_status_and_drop_stale_claims():
+    """T-1297：README/GETTING_STARTED/linux-setup/rc.d README 与升级手册的第二层状态口径一致。"""
+    for path in ENTRY_DOCS + [UPGRADE_DOC]:
+        text = _read(path)
+        rel = path.relative_to(ROOT)
+        for term in ("T-1271", "NO-GO", "46 次", "503 E_READ_ONLY", "T-1296", "GO（仅限", "不部署"):
+            assert term in text, f"{rel} 未同步第二层状态：缺少 {term!r}"
+        assert ("不用于生产" in text) or ("禁止用于生产" in text), (
+            f"{rel} 未写明第二层不用于生产/禁止用于生产"
+        )
+        # 过期措辞不得残留
+        for stale in (
+            "第二层蓝绿网关/切流尚未实现",
+            "蓝绿/热替换未实现",
+            "第二层尚未实现",
+            "第二层尚未上线",
+            "第二层蓝绿未实现",
+            "第二层尚未上线验收",
+        ):
+            assert stale not in text, f"{rel} 仍含过期措辞：{stale!r}"
+        # 不得把 T-1296 限定范围复验写成生产门禁通过或可切生产。
+        assert "第二层已通过生产发布门禁" not in text.replace("不宣称第二层已通过生产发布门禁", "")
+        assert "可以生产切换" not in text
+
+    # 主要入口还需写明 T-1296 适用边界（GO 限定范围）。
+    for path in (README, GETTING_STARTED, UPGRADE_DOC):
+        text = _read(path)
+        for term in ("首次接管", "Solo SQLite", "schema", "多活", "soak"):
+            assert term in text, f"{path.relative_to(ROOT)} 缺少 T-1296 适用边界：{term!r}"
 
 @pytest.mark.parametrize("path", DOCS, ids=lambda p: str(p.relative_to(ROOT)))
 def test_no_overclaim_of_automatic_data_restore_or_zero_downtime(path: Path):
