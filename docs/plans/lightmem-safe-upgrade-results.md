@@ -109,3 +109,68 @@
 - 失败证据目录：`/var/upgrade/op-20261224t070810z-f17f58/`、`op-20261224t072553z-016548/`、`op-20261224t074200z-406a62/`（均 `status=failed`、`exit_code=5`）。
 - 0.88 临时记录（运维会话文件，非仓库交付）：`/tmp/baseline-t1267.json`、`/tmp/postapply1-t1267.json`、`/tmp/apply1-t1267.{json,log}`、`/tmp/apply2-t1267.{json,log}`、`/tmp/rollback-t1267.{json,log}`。
 - 可重复验证入口：`tests/test_lightmem_upgrade_family.py`（真机证据 + 文档守卫，缺 0.88/权限显式 skip）。
+
+## 7. MinIO 归档解除（T-1327）
+
+> 说明：§4 中第一层验收时的「MinIO 远程归档备份：BLOCKED（未实现）」与 §5 的 NO-GO 原文均为历史记录，保持不变；本节记录后续工具侧解除实现与隔离验证边界。
+
+### 7.1 实现概览（零新依赖，仅 Go 标准库 `crypto/hmac`、`crypto/sha256`、`net/http`）
+
+- `model.go`：`ArchiveTarget` 新增 `region` / `key_prefix` / `credentials_file` 配置字段与 `wired` / `remote` / `offline` 状态字段；`BackupResult` 新增 `remote_archive` 记录（`backend/endpoint/region/bucket/key/size/sha256/manifest_key/checksum_key/verified/verify_detail/uploaded_at`，不含任何凭据）。
+- `detect.go`：`storage.archive` 支持 `region` / `key_prefix` / `credentials_file`（相对路径按 chdir 解析后映射 hostPath）；`backend=minio` 且 endpoint(`http/https://host[:port]` 无 query/fragment)/bucket 有效、且未显式离线时置 `wired=true, remote=true`，不再输出 BLOCKED 警告；以下情况仍保持原 BLOCKED 语义（`wired=false`，警告含 `BLOCKED` + `minio`，绝不本地 tar 冒充）：
+  - `LIMS_ARCHIVE_OFFLINE` 或 `LIGHTMEM_ARCHIVE_OFFLINE` 为 truthy → `offline=true`；
+  - endpoint/bucket 缺失或非法 → 警告 `misconfigured`；
+  - 未知 backend（非 minio/local）→ 保持原 `not supported ... BLOCKED` 提示；
+  - `backend=minio` + 本地 `path` 非空仍按原歧义拒绝；
+  - 无 archive 配置 / local 路径行为完全不变。
+- `backup.go`：本地 manifest 落盘后，若 minio 激活则执行 `archiveToMinio`：
+  1. 按备份根目录打 `data/backup-bundle.tar.gz`（排除 `backup_manifest.json`、bundle 自身、`.archive-*` 临时文件），计算 sha256/size；
+  2. path-style S3 客户端 `<endpoint>[/base]/<bucket>/<key>`，SigV4（`AWS4-HMAC-SHA256`，签名头 `host;x-amz-content-sha256;x-amz-date`，PUT 用真实 payload sha256，HEAD/GET 用空串 sha256 `e3b0c442...`），key 前缀默认 `upgrade-backups`，对象：
+     - `<prefix>/<op.ID>/backup-bundle.tar.gz`
+     - `<prefix>/<op.ID>/backup-bundle.tar.gz.sha256`（内容 `<sha256>  backup-bundle.tar.gz\n`）
+     - `<prefix>/<op.ID>/backup-manifest.json`（最终备份清单 JSON）
+  3. 每个对象 PutObject 后立即 `HEAD(Content-Length==size)` + `GET(流式重算 sha256)` 校验一致；
+  4. 成功后回填 `entries`（`data/backup-bundle.tar.gz`）、`remote_archive(verified=true)` 与 note（不再出现 BLOCKED），重写本地 manifest 并上传/校验 manifest 对象；`VerifyBackupResult` 新增对 `remote_archive` 完整性（verified、bucket/key/sha256 非空、size>0）的校验；
+  5. 任何失败（缺凭据/凭据文件权限过宽/配置非法/连接超时/非 2xx/HEAD/GET 校验不一致）都使 `Backup` 直接返回 error，不静默降级、不写成功 manifest。
+- 凭据加载顺序：环境变量 `LIMS_ARCHIVE_ACCESS_KEY` + `LIMS_ARCHIVE_SECRET_KEY`（只给其一 → incomplete 报错）；否则 `storage.archive.credentials_file` 或 `LIMS_ARCHIVE_CREDENTIALS_FILE` 指向的凭据文件（必须普通文件且权限 0600，内容为 `KEY=VALUE` 行，含上述两键）。所有错误信息不包含密钥明文；target/manifest/日志只记录凭据文件路径。
+- 可注入的 `RealBackuper` 测试字段（均 nil 安全回退）：`ArchiveHTTPClient`（默认 60s 超时）、`Getenv`（默认 `os.Getenv`）、`ArchiveNow`（默认 `time.Now`）。
+
+### 7.2 配置与开关
+
+```yaml
+storage:
+  archive:
+    backend: minio
+    endpoint: http://10.0.10.40:9000
+    bucket: lims-archive
+    region: us-east-1            # 可选，LIMS_ARCHIVE_REGION 优先
+    key_prefix: upgrade-backups  # 可选
+    credentials_file: /var/db/lightmem/archive_creds.env  # 可选，0600
+```
+
+| 环境变量 | 作用 |
+| --- | --- |
+| `LIMS_ARCHIVE_ACCESS_KEY` / `LIMS_ARCHIVE_SECRET_KEY` | 凭据（最高优先级，需成对提供） |
+| `LIMS_ARCHIVE_CREDENTIALS_FILE` | 备用 0600 凭据文件路径（target 未配 credentials_file 时） |
+| `LIMS_ARCHIVE_REGION` | 覆盖 region（默认 target.region → `us-east-1`） |
+| `LIMS_ARCHIVE_OFFLINE` | truthy 时显式离线，保持 BLOCKED，不发起任何 HTTP 请求 |
+
+### 7.3 测试证据（本机 macOS，Go 1.25.14，2026-12-26）
+
+- `cd kernel && go test ./cmd/lightmem-upgrade/... -count=1`：`ok github.com/lightmem/kernel/cmd/lightmem-upgrade 1.05s`、`ok .../internal/upgrade 22.9s`。
+- `python3 -m pytest -q tests/test_lightmem_upgrade_backup.py`：**17 passed**（3.36s）；原 `test_plan_family_pg_minio_blocked` 改为 `test_plan_family_pg_minio_archive_remote`（target wired+remote、无 BLOCKED、plan 无本地 archive 动作），新增 `test_plan_family_pg_minio_offline_blocked`。
+- 新增/改写的 Go 用例（`backup_test.go` / `detect_test.go` / `cli_test.go`）：
+  - `TestRealBackupMinioArchiveUploadAndVerify`：httptest 伪 S3 校验 Authorization 形态/签名头/PUT payload sha；断言请求序列严格为 bundle/sha256/manifest 各自 `PUT→HEAD→GET`（9 个请求）、3 次 PUT、对象 key 与 `.sha256` 内容、远端 manifest 与本机 manifest 字节一致、bundle 内含 `files/profile.yaml` + `data/lims.sqlite` 且不含 manifest/自身/临时文件、无 `.archive-*` 残留、note 不再 BLOCKED、结果不泄漏密钥、`VerifyBackup` 通过，且 `VerifyBackupResult` 拒绝 `verified=false` 或缺失 sha256 的 remote 记录。
+  - `TestRealBackupMinioCredentialFile`：0644 凭据文件在上任何 HTTP 前被拒（错误含 `too open` 且不泄漏内容、0 请求）；0600 的 `credentials_file` 与 `LIMS_ARCHIVE_CREDENTIALS_FILE` 两条路径均用 `file-access-key` 签名成功。
+  - `TestRealBackupMinioFailureModes`（9 个子用例）：缺凭据、仅给 access/secret 其一、凭据文件不存在、PUT 403、PUT 500、HEAD 404、GET 500、GET 内容损坏致 sha256 mismatch，均返回 error + nil 结果，错误不含密钥，manifest 不记录 `remote_archive`，不产生 `archive.tar.gz` 冒充。
+  - `TestRealBackupMinioTimeoutFails`：服务端挂起 + ctx 150ms 超时 → 快速失败并透传 `context deadline exceeded`，不泄漏密钥。
+  - `TestRealBackupMinioOfflineAndUnknownBackendBlocked`：`LIMS_ARCHIVE_OFFLINE=1`、target 离线标记、未知 backend `s3`（`not implemented`）、非法 endpoint（`misconfigured`）均保持 BLOCKED 且 0 次 HTTP 请求。
+  - `TestRealBackupPGWithFakeClient`：显式置离线保留原 BLOCKED/无 tar 反证；`TestDetectFixtureFamilyPG` 改为新语义；新增检测侧 `TestDetectMinioArchiveOfflineKeepsBlocked`、`TestDetectMinioArchiveMisconfiguredKeepsBlocked`、`TestDetectUnknownArchiveBackendStillBlocked`、`TestValidateMinioArchiveConfig`；`TestCLIPlanFamilyPGAndMinioBoundary` 改为 target wired+remote 且 plan 无本地 archive 动作。
+
+### 7.4 限制与未测（如实登记）
+
+- **0.88 真连 MinIO 未跑**：本次不改动 0.88、不触碰生产，真机 MinIO（`10.0.10.40:9000` / `lims-archive`）凭据未知；SigV4 正确性由 httptest 伪 S3 按 AWS SigV4 规范形态校验（Authorization scope/签名头集合/空 payload sha256/路径编码），**未对真实 MinIO 服务端验签**，真机连通验收待后续任务。
+- **`plan.go` / `preflight.go` 不在本卡允许修改路径**：其旧文案（plan warnings 仍是小写 `blocked: remote archive backend ... not implemented`）未改，因此 CLI `plan` 报告的 `plan.warnings` 仍可能提示 minio blocked；实际态度以 `target.archive`（`wired/remote/offline`）与 `backup` 结果（`remote_archive`）为准，待后续允许范围内收敛文案。
+- `preflight`/`cli` 既有断言（plan warnings 含 minio）仍通过，未伪造或删除守卫。
+- 本卡仅覆盖备份侧；远端归档的恢复（下载+校验+解包）不在本卡范围，`rollback` 仍只恢复程序/配置、不恢复数据。
+- 不提供对象保留/清理（prune），不承诺桶生命周期；对象覆盖语义依赖 `<op.ID>` 唯一目录。
