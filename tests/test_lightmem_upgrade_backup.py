@@ -246,7 +246,13 @@ def test_plan_solo_sqlite_readonly(upgrade_cli, tmp_path):
     assert_no_secrets(proc.stdout + proc.stderr)
 
 
-def test_plan_family_pg_minio_blocked(upgrade_cli, tmp_path):
+def test_plan_family_pg_minio_archive_remote(upgrade_cli, tmp_path):
+    """T-1327: configured minio archive is wired+remote (no longer BLOCKED at target level).
+
+    plan itself stays read-only and never emits a local archive.tar.gz action; the remote
+    upload happens in the backup stage (SigV4 PutObject + HEAD/GET verification, covered by
+    the Go httptest suite).  A blocked/offline target keeps the old BLOCKED semantics.
+    """
     fx = make_layout(tmp_path / "root", backend="pg")
     src = tmp_path / "src"
     src.mkdir()
@@ -264,17 +270,47 @@ def test_plan_family_pg_minio_blocked(upgrade_cli, tmp_path):
     assert tgt["digest"]["data_identity"] == "pg:10.0.10.10:5432/lims_dsh"
     assert tgt.get("sqlite") is None
 
-    # MinIO 归档：明确阻塞，不冒充本地备份
+    # MinIO 归档：配置有效且非离线 → wired+remote，target 警告不再 BLOCKED。
     assert tgt["archive"]["backend"] == "minio"
-    assert not tgt["archive"].get("wired")
-    warns = "\n".join(tgt.get("warnings", [])) + "\n" + "\n".join(rep["plan"].get("warnings", []))
-    assert "BLOCKED" in warns and "minio" in warns
+    assert tgt["archive"]["wired"] is True
+    assert tgt["archive"]["remote"] is True
+    assert not tgt["archive"].get("offline", False)
+    assert tgt["archive"]["endpoint"] == "http://10.0.10.40:9000"
+    assert tgt["archive"]["bucket"] == "lims-archive"
+    target_warns = "\n".join(tgt.get("warnings", []))
+    assert "BLOCKED" not in target_warns, target_warns
     actions = "\n".join(rep["plan"]["actions"])
     assert "pg_dump -Fc" in actions
     assert "scratch database restore drill" in actions
     assert "local archive" not in actions
+    assert "archive.tar.gz" not in actions
     needs = "\n".join(rep["plan"]["backup_needs"])
     assert "pg_dump database 10.0.10.10:5432/lims_dsh" in needs
+    assert_no_state_dirs(fx["root"])
+    assert_no_secrets(proc.stdout + proc.stderr)
+
+
+def test_plan_family_pg_minio_offline_blocked(upgrade_cli, tmp_path):
+    """T-1327: LIMS_ARCHIVE_OFFLINE keeps minio explicitly BLOCKED and never local-tars."""
+    fx = make_layout(tmp_path / "root", backend="pg")
+    src = tmp_path / "src"
+    src.mkdir()
+    proc = run_cli(
+        upgrade_cli, "plan", "--source", str(src), "--root", str(fx["root"]),
+        env_extra={"LIMS_ARCHIVE_OFFLINE": "1"},
+    )
+    assert proc.returncode == 0, f"stderr={proc.stderr}"
+    rep = parse_report(proc)
+    tgt = rep["target"]
+    assert tgt["archive"]["backend"] == "minio"
+    assert not tgt["archive"].get("wired", False)
+    assert not tgt["archive"].get("remote", False)
+    assert tgt["archive"]["offline"] is True
+    target_warns = "\n".join(tgt.get("warnings", []))
+    assert "BLOCKED" in target_warns and "minio" in target_warns, target_warns
+    actions = "\n".join(rep["plan"]["actions"])
+    assert "local archive" not in actions
+    assert "archive.tar.gz" not in actions
     assert_no_state_dirs(fx["root"])
     assert_no_secrets(proc.stdout + proc.stderr)
 

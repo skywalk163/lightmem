@@ -227,14 +227,44 @@ type SQLiteTarget struct {
 	ArchivePath string `json:"archive_path,omitempty"`
 }
 
-// ArchiveTarget 描述 L3 归档后端（仅 local 才由本工具直接备份；其它后端必须显式阻塞）。
+// ArchiveTarget 描述 L3 归档后端：
+//   - backend 为空/local：内核本地 refstore 目录（archive.path 存在才由本工具 tar 入备份）；
+//   - backend=minio：远端对象存储归档，由本工具在备份完成后经 SigV4 PutObject 上传
+//     备份产物（tar.gz + 清单 + sha256）并校验（T-1327）；未配置/显式离线/配置无效时
+//     保持原 BLOCKED 语义，绝不以本地 tar 冒充远端；
+//   - 其它后端：仍显式 BLOCKED（未实现）。
 type ArchiveTarget struct {
 	Backend  string `json:"backend,omitempty"`
 	Path     string `json:"path,omitempty"`
 	Endpoint string `json:"endpoint,omitempty"`
 	Bucket   string `json:"bucket,omitempty"`
-	// Wired 报告内核运行期是否真的装配了本地 refstore（archive.path 非空且 backend 为空/local）。
+	Region   string `json:"region,omitempty"`
+	// KeyPrefix 是远端对象 key 前缀（默认 upgrade-backups）。
+	KeyPrefix string `json:"key_prefix,omitempty"`
+	// CredentialsFile 是 0600 归档凭据文件路径（只记录路径，绝不序列化内容）。
+	CredentialsFile string `json:"credentials_file,omitempty"`
+	// Wired 报告归档是否已接入备份：local 目录存在，或 minio endpoint/bucket 配置有效且非离线。
 	Wired bool `json:"wired,omitempty"`
+	// Remote 报告归档为远端对象存储后端（minio）且已接入上传。
+	Remote bool `json:"remote,omitempty"`
+	// Offline 报告显式离线（LIMS_ARCHIVE_OFFLINE）：禁用远端上传，保持原 BLOCKED 语义。
+	Offline bool `json:"offline,omitempty"`
+}
+
+// RemoteArchive 记录一次 minio 远端归档上传与校验结果（不含任何凭据）。
+type RemoteArchive struct {
+	Backend      string `json:"backend"`
+	Endpoint     string `json:"endpoint,omitempty"`
+	Region       string `json:"region,omitempty"`
+	Bucket       string `json:"bucket"`
+	Key          string `json:"key"`
+	Size         int64  `json:"size"`
+	SHA256       string `json:"sha256"`
+	ManifestKey  string `json:"manifest_key,omitempty"`
+	ChecksumKey  string `json:"checksum_key,omitempty"`
+	Verified     bool   `json:"verified"`
+	VerifyDetail string `json:"verify_detail,omitempty"`
+	UploadedAt   string `json:"uploaded_at,omitempty"`
 }
 
 // MCPTarget 描述可选的 lightmem-mcp 服务。
@@ -344,9 +374,10 @@ type RestoreDrill struct {
 
 // BackupResult 是 backup 阶段产物。
 type BackupResult struct {
-	Entries      []BackupEntry `json:"entries,omitempty"`
-	RestoreDrill *RestoreDrill `json:"restore_drill,omitempty"`
-	Notes        []string      `json:"notes,omitempty"`
+	Entries       []BackupEntry  `json:"entries,omitempty"`
+	RestoreDrill  *RestoreDrill  `json:"restore_drill,omitempty"`
+	Notes         []string       `json:"notes,omitempty"`
+	RemoteArchive *RemoteArchive `json:"remote_archive,omitempty"`
 }
 
 // VerifyCheck 是单条验证项。

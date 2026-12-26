@@ -56,10 +56,13 @@ type profileFile struct {
 			Path string `yaml:"path"`
 		} `yaml:"sqlite"`
 		Archive struct {
-			Backend  string `yaml:"backend"`
-			Path     string `yaml:"path"`
-			Endpoint string `yaml:"endpoint"`
-			Bucket   string `yaml:"bucket"`
+			Backend         string `yaml:"backend"`
+			Path            string `yaml:"path"`
+			Endpoint        string `yaml:"endpoint"`
+			Bucket          string `yaml:"bucket"`
+			Region          string `yaml:"region"`
+			KeyPrefix       string `yaml:"key_prefix"`
+			CredentialsFile string `yaml:"credentials_file"`
 		} `yaml:"archive"`
 	} `yaml:"storage"`
 }
@@ -379,12 +382,15 @@ func (d *realDetector) Detect(ctx context.Context, req DetectRequest) (*Target, 
 		return nil, fmt.Errorf("detect: unsupported storage_backend %q (want pgvector* or sqlite*)", backend)
 	}
 
-	// --- 归档后端：local 且 wired 才备份；非 local 明确阻塞（不 tar 冒充对象存储备份）。
+	// --- 归档后端：local 且 wired 才 tar；minio 配置有效且非离线时由备份阶段 SigV4 上传；
+	// 其余后端/显式离线/配置无效明确 BLOCKED（不 tar 冒充对象存储备份）。
 	ar := prof.Storage.Archive
 	t.Archive = ArchiveTarget{
-		Backend:  strings.TrimSpace(ar.Backend),
-		Endpoint: strings.TrimSpace(ar.Endpoint),
-		Bucket:   strings.TrimSpace(ar.Bucket),
+		Backend:   strings.TrimSpace(ar.Backend),
+		Endpoint:  strings.TrimSpace(ar.Endpoint),
+		Bucket:    strings.TrimSpace(ar.Bucket),
+		Region:    strings.TrimSpace(ar.Region),
+		KeyPrefix: strings.TrimSpace(ar.KeyPrefix),
 	}
 	if p := strings.TrimSpace(ar.Path); p != "" {
 		resolved := resolveUnderBase(chdirRaw, p)
@@ -393,6 +399,14 @@ func (d *realDetector) Detect(ctx context.Context, req DetectRequest) (*Target, 
 			return nil, fmt.Errorf("detect: archive path %q: %w", p, err)
 		}
 		t.Archive.Path = ap
+	}
+	if cf := strings.TrimSpace(ar.CredentialsFile); cf != "" {
+		resolved := resolveUnderBase(chdirRaw, cf)
+		cp, err := hostPath(root, resolved)
+		if err != nil {
+			return nil, fmt.Errorf("detect: archive credentials_file %q: %w", cf, err)
+		}
+		t.Archive.CredentialsFile = cp
 	}
 	if t.Archive.Backend == "" || t.Archive.Backend == "local" {
 		if t.Archive.Path == "" {
@@ -408,9 +422,25 @@ func (d *realDetector) Detect(ctx context.Context, req DetectRequest) (*Target, 
 		if t.Archive.Path != "" {
 			return nil, fmt.Errorf("detect: archive backend %q with local path %q is ambiguous/unsupported; refusing", t.Archive.Backend, t.Archive.Path)
 		}
-		t.Archive.Wired = false
-		warnings = append(warnings, fmt.Sprintf("archive backend %q (endpoint=%s bucket=%s) is not supported: remote archive backup is BLOCKED (kernel does not wire refstore without archive.path)", t.Archive.Backend, t.Archive.Endpoint, t.Archive.Bucket))
-		t.Archive.Backend = strings.TrimSpace(ar.Backend)
+		if strings.EqualFold(t.Archive.Backend, archiveBackendMinio) {
+			// 显式离线：保持原 BLOCKED 语义，不做任何远端探测/上传。
+			offline := truthy(d.env(archiveEnvOffline)) || truthy(d.env("LIGHTMEM_ARCHIVE_OFFLINE"))
+			switch {
+			case offline:
+				t.Archive.Offline = true
+				t.Archive.Wired = false
+				warnings = append(warnings, fmt.Sprintf("archive backend %q is offline (LIMS_ARCHIVE_OFFLINE): remote archive backup is BLOCKED; local tar never substitutes remote object storage", t.Archive.Backend))
+			case validateMinioArchiveConfig(t.Archive.Endpoint, t.Archive.Bucket) != "":
+				t.Archive.Wired = false
+				warnings = append(warnings, fmt.Sprintf("archive backend %q misconfigured (%s): remote archive backup is BLOCKED", t.Archive.Backend, validateMinioArchiveConfig(t.Archive.Endpoint, t.Archive.Bucket)))
+			default:
+				t.Archive.Wired = true
+				t.Archive.Remote = true
+			}
+		} else {
+			t.Archive.Wired = false
+			warnings = append(warnings, fmt.Sprintf("archive backend %q (endpoint=%s bucket=%s) is not supported: remote archive backup is BLOCKED (kernel does not wire refstore without archive.path)", t.Archive.Backend, t.Archive.Endpoint, t.Archive.Bucket))
+		}
 		// 保持原 backend 名，不伪装成 local。
 	}
 	if t.SQLite != nil {

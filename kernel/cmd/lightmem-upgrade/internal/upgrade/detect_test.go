@@ -49,17 +49,14 @@ func TestDetectFixtureFamilyPG(t *testing.T) {
 	if tgt.SQLite != nil {
 		t.Fatalf("pg target must not have sqlite")
 	}
-	if tgt.Archive.Backend != "minio" || tgt.Archive.Wired || tgt.Archive.Bucket != "lims-archive" || tgt.Archive.Endpoint != "http://10.0.10.40:9000" {
+	// T-1327 新语义：minio endpoint/bucket 有效且非离线时不再 BLOCKED，标记 wired+remote。
+	if tgt.Archive.Backend != "minio" || !tgt.Archive.Wired || !tgt.Archive.Remote || tgt.Archive.Offline || tgt.Archive.Bucket != "lims-archive" || tgt.Archive.Endpoint != "http://10.0.10.40:9000" {
 		t.Fatalf("archive=%+v", tgt.Archive)
 	}
-	foundBlocked := false
 	for _, w := range tgt.Warnings {
 		if strings.Contains(w, "BLOCKED") && strings.Contains(w, "minio") {
-			foundBlocked = true
+			t.Fatalf("configured minio archive must no longer be BLOCKED: %v", tgt.Warnings)
 		}
-	}
-	if !foundBlocked {
-		t.Fatalf("minio archive must be explicitly blocked in warnings: %v", tgt.Warnings)
 	}
 	if tgt.Running || tgt.PID != 0 {
 		t.Fatalf("fixture has no live pidfile: running=%v pid=%d", tgt.Running, tgt.PID)
@@ -470,5 +467,110 @@ func TestReadSecretEnvFile(t *testing.T) {
 	}
 	if _, err := ReadSecretEnvFile(filepath.Join(dir, "missing.env"), "PGPASSWORD"); !os.IsNotExist(err) {
 		t.Fatalf("missing file should return IsNotExist, got %v", err)
+	}
+}
+
+// ---- T-1327: minio 归档检测语义（离线/配置缺失仍 BLOCKED；未知后端仍 BLOCKED） ----
+
+func warningsContain(t *testing.T, warns []string, wants ...string) bool {
+	t.Helper()
+	for _, w := range warns {
+		ok := true
+		for _, want := range wants {
+			if !strings.Contains(w, want) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+func TestDetectMinioArchiveOfflineKeepsBlocked(t *testing.T) {
+	f := newFixture(t, fixtureOpts{backend: "pg"})
+	d := testDetector()
+	d.Getenv = func(k string) string {
+		if k == "LIMS_ARCHIVE_OFFLINE" {
+			return "1"
+		}
+		return ""
+	}
+	tgt, err := d.Detect(context.Background(), DetectRequest{Root: f.root})
+	if err != nil {
+		t.Fatalf("detect: %v", err)
+	}
+	if tgt.Archive.Backend != "minio" || tgt.Archive.Wired || tgt.Archive.Remote || !tgt.Archive.Offline {
+		t.Fatalf("offline minio archive must stay unwired/blocked: %+v", tgt.Archive)
+	}
+	if !warningsContain(t, tgt.Warnings, "BLOCKED", "minio", "LIMS_ARCHIVE_OFFLINE") {
+		t.Fatalf("offline minio archive must warn BLOCKED: %v", tgt.Warnings)
+	}
+}
+
+func TestDetectMinioArchiveMisconfiguredKeepsBlocked(t *testing.T) {
+	f := newFixture(t, fixtureOpts{backend: "sqlite", hasArchive: true, archiveBackend: "minio"})
+	f.write("usr/local/lightmem/profiles/lims-family.profile.yaml", `profile: solo
+storage_backend: sqlite
+storage:
+  sqlite:
+    path: ./data/lims.sqlite
+  archive:
+    backend: minio
+    endpoint: ""
+    bucket: ""
+auth:
+  agent_tokens: {}
+`, 0o644)
+	tgt, err := testDetector().Detect(context.Background(), DetectRequest{Root: f.root})
+	if err != nil {
+		t.Fatalf("detect: %v", err)
+	}
+	if tgt.Archive.Wired || tgt.Archive.Remote || tgt.Archive.Offline {
+		t.Fatalf("misconfigured minio archive must not be wired: %+v", tgt.Archive)
+	}
+	if !warningsContain(t, tgt.Warnings, "BLOCKED", "minio", "misconfigured") {
+		t.Fatalf("misconfigured minio archive must warn BLOCKED: %v", tgt.Warnings)
+	}
+}
+
+func TestDetectUnknownArchiveBackendStillBlocked(t *testing.T) {
+	f := newFixture(t, fixtureOpts{backend: "sqlite", hasArchive: true, archiveBackend: "s3"})
+	tgt, err := testDetector().Detect(context.Background(), DetectRequest{Root: f.root})
+	if err != nil {
+		t.Fatalf("detect: %v", err)
+	}
+	if tgt.Archive.Backend != "s3" || tgt.Archive.Wired || tgt.Archive.Remote || tgt.Archive.Offline {
+		t.Fatalf("unknown backend must stay unwired: %+v", tgt.Archive)
+	}
+	if !warningsContain(t, tgt.Warnings, "BLOCKED", "s3", "not supported") {
+		t.Fatalf("unknown backend must warn BLOCKED: %v", tgt.Warnings)
+	}
+}
+
+func TestValidateMinioArchiveConfig(t *testing.T) {
+	cases := []struct {
+		endpoint, bucket string
+		ok               bool
+	}{
+		{"http://10.0.10.40:9000", "lims-archive", true},
+		{"https://minio.example.com", "b", true},
+		{"", "lims-archive", false},
+		{"http://10.0.10.40:9000", "", false},
+		{"ftp://10.0.10.40:9000", "lims-archive", false},
+		{"minio:9000", "lims-archive", false},
+		{"http://10.0.10.40:9000/?x=1", "lims-archive", false},
+		{"http://10.0.10.40:9000", "lims/archive", false},
+	}
+	for _, tc := range cases {
+		got := validateMinioArchiveConfig(tc.endpoint, tc.bucket)
+		if tc.ok && got != "" {
+			t.Fatalf("config (%q,%q) should be valid, got %q", tc.endpoint, tc.bucket, got)
+		}
+		if !tc.ok && got == "" {
+			t.Fatalf("config (%q,%q) should be invalid", tc.endpoint, tc.bucket)
+		}
 	}
 }
