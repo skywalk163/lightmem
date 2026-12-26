@@ -20,7 +20,6 @@ package kernel
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -88,35 +87,26 @@ func (p *backendProbe) Check(ctx context.Context) error {
 //   - 不扫全表（只 LIMIT 1，避开 backend_sqlite.go loadAll）。
 //
 // 后端访问：仅 sqliteBackend / pgBackend 有本表的 *sql.DB；其余后端（含 test 桩）
-// 无读探针，退化为仅 Ping（返回 nil）。sqlite 为单连接 + 全局 mu，读探针须持 mu
-// 与业务串行（TTL 缓存保证不会按 LB 频率抢锁）。
+// 无读探针，退化为仅 Ping（返回 nil）。
+//
+// T-1343：sqlite 探针不再抢业务的全局 b.mu / 单连接——文件型库走独立只读连接
+// （见 backend_sqlite.go probeReadiness），避免高负载下 2s 预算超时 503；
+// :memory: 与 pg 保持原路径。
 func readProbe(ctx context.Context, backend StorageBackend) error {
-	var db *sql.DB
 	switch b := backend.(type) {
 	case *sqliteBackend:
 		if b == nil {
 			return nil
 		}
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		db = b.db
+		return b.probeReadiness(ctx)
 	case *pgBackend:
-		if b == nil {
+		if b == nil || b.db == nil {
 			return nil
 		}
-		db = b.db
+		return probeMemoriesQuery(ctx, b.db)
 	default:
 		return nil
 	}
-	if db == nil {
-		return nil
-	}
-	var one int
-	err := db.QueryRowContext(ctx, `SELECT 1 FROM memories LIMIT 1`).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil // 空表合法
-	}
-	return err
 }
 
 // errNilBackend 在探针构造时传入 nil 后端时返回。

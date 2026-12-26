@@ -16,16 +16,22 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
+
+// errSQLiteBackendClosed 表示 sqliteBackend 已 Close；/readyz 探针据此 fail-closed。
+var errSQLiteBackendClosed = errors.New("sqlite backend closed")
 
 // sqliteBackend 真实 SQLite 持久化后端（Solo 档，R19-B 方案 a）。
 type sqliteBackend struct {
@@ -33,6 +39,15 @@ type sqliteBackend struct {
 	path string
 	db   *sql.DB
 	mu   sync.Mutex // 串行化所有 DB 访问（Solo 量级的简单正确方案）
+
+	// T-1343：/readyz 高负载可用性。文件型库给探针开一条独立只读连接
+	// （mode=ro + busy_timeout，WAL 下与业务写并发），Ping/readProbe 不再抢
+	// b.mu 与业务单连接；:memory: 无法共享给第二条连接，probeDB 为 nil，
+	// 探针退化回既有共享锁路径（语义不变，正确性优先）。
+	probeDB *sql.DB
+	// closed 由 Close 置位；独立探针连接不随主连接关闭而失效时必须靠它 fail-closed，
+	// 不得在关闭后仍返回 200（「不谎报」红线）。
+	closed atomic.Bool
 
 	// sqliteCfg 是 profile 的 storage.sqlite 段（R29-E：L-251）。
 	// 只从中读取 R29-T0 新增的 4 个耐久字段；零值 = 不执行对应 PRAGMA =
@@ -135,8 +150,93 @@ func newSQLiteBackend(ctx context.Context, cfg *StorageConfig) (StorageBackend, 
 		db.Close()
 		return nil, fmt.Errorf("sqlite vector schema: %w", err)
 	}
+	// T-1343：文件型库为 /readyz 探针开独立只读连接（不抢 b.mu / 业务单连接）。
+	// 打不开只降级回共享锁路径（不阻断启动），并把原因留痕便于排障。
+	if useFile && !strings.HasPrefix(strings.ToLower(path), "file:") {
+		if pdb, perr := openSQLiteProbeDB(path, sqliteCfg); perr == nil {
+			b.probeDB = pdb
+		} else {
+			fmt.Fprintf(os.Stderr, "[sqlite] probe read-only connection unavailable (fallback to shared lock): %v\n", perr)
+		}
+	}
 
 	return b, nil
+}
+
+// openSQLiteProbeDB 打开 /readyz 探针专用的只读连接（T-1343）。
+// mode=ro 由 SQLite URI 强制只读；busy_timeout 与主库同口径（未配置则 2s 兜底），
+// 读到的必须是同一库文件（WAL 下与业务写并发，表缺失/库删除/文件损坏同样报错）。
+func openSQLiteProbeDB(path string, cfg *SQLiteConfig) (*sql.DB, error) {
+	d := parseSQLiteDurability(cfg)
+	busyMS := int(d.busyTimeout / time.Millisecond)
+	if busyMS <= 0 {
+		busyMS = int(readyzBudget / time.Millisecond)
+	}
+	pdb, err := sql.Open("sqlite", sqliteReadOnlyDSN(path, busyMS))
+	if err != nil {
+		return nil, fmt.Errorf("probe open: %w", err)
+	}
+	pdb.SetMaxOpenConns(1)
+	pdb.SetMaxIdleConns(1)
+	// 立即校验一次：确认只读连接真的可读本库（WAL/-shm 可读、表存在），
+	// 失败则调用方回落共享锁路径，绝不把坏连接留到 /readyz 线上。
+	vctx, cancel := context.WithTimeout(context.Background(), readyzBudget)
+	defer cancel()
+	if err := probeMemoriesQuery(vctx, pdb); err != nil {
+		_ = pdb.Close()
+		return nil, fmt.Errorf("probe verify: %w", err)
+	}
+	return pdb, nil
+}
+
+// sqliteReadOnlyDSN 生成 SQLite URI 形式的只读 DSN（file:...?mode=ro&_pragma=...）。
+// 路径做 URI 转义（空格/中文/Windows 盘符均可）；_pragma 由 modernc 驱动解析执行。
+func sqliteReadOnlyDSN(path string, busyTimeoutMS int) string {
+	abs := path
+	if a, err := filepath.Abs(path); err == nil {
+		abs = a
+	}
+	slash := filepath.ToSlash(abs)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash // Windows: G:/x.db -> /G:/x.db（file:///G:/x.db）
+	}
+	u := url.URL{Scheme: "file", Path: slash}
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Add("_pragma", "query_only(1)")
+	if busyTimeoutMS > 0 {
+		q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMS))
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// probeMemoriesQuery 是 /readyz 的轻量读探针 SQL：表存在且可读即合法（空表 ErrNoRows 合法），
+// 表缺失/连接断/库关闭一律返回 error。不扫全表（LIMIT 1）。
+func probeMemoriesQuery(ctx context.Context, db *sql.DB) error {
+	var one int
+	err := db.QueryRowContext(ctx, `SELECT 1 FROM memories LIMIT 1`).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
+// probeReadiness 是 /readyz 读探针的 sqlite 实现（T-1343）：文件型库走独立只读连接，
+// 不持全局业务锁；:memory:（或独立连接未建立）退化回既有 b.mu 串行路径。
+func (b *sqliteBackend) probeReadiness(ctx context.Context) error {
+	if b.closed.Load() {
+		return errSQLiteBackendClosed
+	}
+	if b.probeDB != nil {
+		return probeMemoriesQuery(ctx, b.probeDB)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed.Load() {
+		return errSQLiteBackendClosed
+	}
+	return probeMemoriesQuery(ctx, b.db)
 }
 
 func (b *sqliteBackend) Name() string { return b.name }
@@ -246,9 +346,21 @@ func (b *sqliteBackend) DurabilityConfig() (synchronous string, busyTimeout time
 // 点查与写入，与后端写在同一 SQLite 连接上会由 database/sql 天然串行化。
 func (b *sqliteBackend) DB() *sql.DB { return b.db }
 
+// Ping 探活（T-1343）：文件型库走探针专用只读连接的轻量 SELECT 1，不持 b.mu
+// 也不占业务单连接；其余情况保持原有 b.mu + db.PingContext 语义。
 func (b *sqliteBackend) Ping(ctx context.Context) error {
+	if b.closed.Load() {
+		return errSQLiteBackendClosed
+	}
+	if b.probeDB != nil {
+		var one int
+		return b.probeDB.QueryRowContext(ctx, `SELECT 1`).Scan(&one)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed.Load() {
+		return errSQLiteBackendClosed
+	}
 	return b.db.PingContext(ctx)
 }
 
@@ -693,6 +805,9 @@ func (b *sqliteBackend) CountByKind(ctx context.Context, kind MemoryKind, tenant
 func (b *sqliteBackend) Close() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.closed.Swap(true) {
+		return nil // 幂等：重复 Close 不再 checkpoint / 重复关闭探针连接
+	}
 	if d := parseSQLiteDurability(b.sqliteCfg); d.checkpointOnClose && b.path != "" {
 		// 用 context.Background() 派生：关闭路径不能因 ctx 已取消而跳过 checkpoint，
 		// 超时由 checkpointTimeout 兜底（2s）。
@@ -700,6 +815,9 @@ func (b *sqliteBackend) Close() error {
 			// 告警不阻塞：checkpoint 失败不影响数据安全（WAL 仍在，重启自动恢复）。
 			fmt.Fprintf(os.Stderr, "[sqlite] checkpoint(TRUNCATE) on close failed: %v\n", err)
 		}
+	}
+	if b.probeDB != nil {
+		_ = b.probeDB.Close()
 	}
 	return b.db.Close()
 }
