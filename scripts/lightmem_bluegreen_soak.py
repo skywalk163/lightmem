@@ -919,6 +919,22 @@ def sql_soak_stats(db_path: Path) -> dict:
 # Evidence evaluation
 # ---------------------------------------------------------------------------
 
+# T-1344：计划切换次数口径（与 docs/plans/lightmem-bluegreen-soak-results.md 一致）。
+# soak 每 switch_every 秒做一次周期切换（第 1 次 switch blue→green、第 2 次 rollback、
+# 交替）；计划 tick 数 = floor(soak_seconds_requested / switch_every_s)（T-1324 300s/15s
+# = 20 次 10+10、T-1325 3600s/30s = 120 次各约 60，均与该公式吻合）。
+def planned_transition_counts(ev: dict) -> dict:
+    try:
+        soak_s = float(ev.get("soak_seconds_requested"))
+        every = float(ev.get("switch_every_s"))
+    except (TypeError, ValueError):
+        return {"total": None, "switch": None, "rollback": None}
+    if soak_s <= 0 or every <= 0:
+        return {"total": None, "switch": None, "rollback": None}
+    total = int(soak_s // every)
+    return {"total": total, "switch": (total + 1) // 2, "rollback": total // 2}
+
+
 def evaluate_evidence(ev: dict) -> tuple[str, list[str]]:
     failures: list[str] = []
     if ev.get("raw_5xx", 1) != 0:
@@ -933,6 +949,23 @@ def evaluate_evidence(ev: dict) -> tuple[str, list[str]]:
         failures.append(f"switch_count={ev.get('switch_count')} (expected >= 1)")
     if ev.get("rollback_count", 0) < 1:
         failures.append(f"rollback_count={ev.get('rollback_count')} (expected >= 1)")
+    # T-1344 anti-proof anchor: transition_errors criterion -- BEGIN
+    terrs = ev.get("transition_errors") or []
+    if terrs:
+        failures.append(
+            f"transition_errors={len(terrs)} (expected 0): {str(terrs[0])[:200]}")
+    # T-1344 anti-proof anchor: transition_errors criterion -- END
+    # T-1344：计划切换次数达成率（不放松：switch/rollback 必须达到计划值）。
+    planned = planned_transition_counts(ev)
+    if planned["total"] is not None:
+        if ev.get("switch_count", 0) < planned["switch"]:
+            failures.append(
+                f"switch_count={ev.get('switch_count')} < planned_switch_count={planned['switch']} "
+                f"(planned_transitions={planned['total']})")
+        if ev.get("rollback_count", 0) < planned["rollback"]:
+            failures.append(
+                f"rollback_count={ev.get('rollback_count')} < planned_rollback_count="
+                f"{planned['rollback']} (planned_transitions={planned['total']})")
     if ev.get("final_rows") != ev.get("expected_rows"):
         failures.append(f"final_rows={ev.get('final_rows')} != expected_rows={ev.get('expected_rows')}")
     if ev.get("idempotency_dups", 1) != 0:
@@ -971,6 +1004,96 @@ def run_prod_probe(cmd: str | None) -> dict | None:
         return {"rc": -1, "error": f"{type(exc).__name__}: {exc}"}
 
 
+# T-1344：只读 prod probe 输出的规范形/比对口径（T-1325 教训）。
+#   * ports 行：丢弃 loopback 监听（127.0.0.0/8、::1、localhost）——soak 自身临时
+#     gateway 只绑 127.0.0.1:ephemeral，不能再被算成生产变化；
+#   * procs 行：只保留可执行路径前缀 PROD_BIN_PREFIX（/usr/local/lightmem/）的生产进程，
+#     临时 work-dir / 其它用户的 eval 进程不计（与 scripts/lightmem_prod_probe.sh 同口径）；
+#   * 其余行按 key=value 原样比对；多值行按 ';' 排序后比较，保证 before/after 确定性。
+PROD_BIN_PREFIX = "/usr/local/lightmem/"
+
+
+def _is_loopback_addr(addr: str) -> bool:
+    a = (addr or "").strip()
+    if not a:
+        return True
+    host = a
+    if host.startswith("["):
+        end = host.find("]")
+        host = host[1:end] if end > 0 else host
+    else:
+        head, sep, _tail = host.rpartition(":")
+        if sep:
+            host = head
+    h = host.strip().lower()
+    return (h in ("localhost", "::1", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1")
+            or h.startswith("127."))
+
+
+def normalize_prod_probe_stdout(stdout: str) -> dict[str, str]:
+    """把只读 prod probe 的 key=value 输出解析成前后可比对的规范形（T-1344）。"""
+    raw: dict[str, list[str]] = {}
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        raw.setdefault(k.strip(), []).append(v.strip())
+    out: dict[str, str] = {}
+    for k, vals in raw.items():
+        v = vals[-1] if len(vals) == 1 else ";".join(vals)
+        if k == "ports":
+            keep = []
+            for ent in v.split(";"):
+                ent = ent.strip()
+                if not ent:
+                    continue
+                parts = ent.split()
+                addr = parts[-1] if parts else ""
+                if _is_loopback_addr(addr):
+                    continue
+                keep.append(ent)
+            v = ";".join(sorted(keep))
+        elif k == "procs":
+            keep = []
+            for ent in v.split(";"):
+                ent = ent.strip()
+                if not ent:
+                    continue
+                bits = ent.split(":", 2)  # user:pid:exe_path（新旧探针同口径）
+                exe = bits[2] if len(bits) == 3 else ""
+                if exe.startswith(PROD_BIN_PREFIX):
+                    keep.append(ent)
+            v = ";".join(sorted(keep))
+        else:
+            v = v.strip()
+        out[k] = v
+    return out
+
+
+def compare_prod_probe(before: dict | None, after: dict | None) -> dict:
+    """比较 prod probe before/after（T-1344）：两侧 rc==0 且规范化后逐字段一致才算 unchanged。
+
+    返回 {"unchanged", "changed_fields", "normalized_before", "normalized_after"}；
+    changed_fields 列出不一致的 key（rc / 字段名），供 evidence 留痕与 failures 输出。
+    """
+    res = {"unchanged": False, "changed_fields": [],
+           "normalized_before": {}, "normalized_after": {}}
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        res["changed_fields"] = ["probe_missing"]
+        return res
+    changed: list[str] = []
+    if before.get("rc") != 0 or after.get("rc") != 0:
+        changed.append("rc")
+    nb = normalize_prod_probe_stdout(before.get("stdout", ""))
+    na = normalize_prod_probe_stdout(after.get("stdout", ""))
+    res["normalized_before"], res["normalized_after"] = nb, na
+    changed += sorted(k for k in set(nb) | set(na) if nb.get(k) != na.get(k))
+    res["changed_fields"] = changed
+    res["unchanged"] = bool(before.get("rc") == 0 and after.get("rc") == 0 and not changed)
+    return res
+
+
 # ---------------------------------------------------------------------------
 # Main soak flow
 # ---------------------------------------------------------------------------
@@ -995,6 +1118,10 @@ def collect_isolation_snapshot() -> dict:
 
 def run_soak(args) -> dict:
     started_at = time.time()
+    planned = planned_transition_counts({
+        "soak_seconds_requested": args.soak_seconds,
+        "switch_every_s": args.switch_every,
+    })
     work_dir = Path(args.work_dir) if args.work_dir else Path(tempfile.mkdtemp(prefix="lims-soak-"))
     work_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(work_dir, 0o700)
@@ -1105,9 +1232,14 @@ def run_soak(args) -> dict:
         t_thread.start()
 
         # Run for the requested soak duration.
+        # T-1344：给整周期边界 tick（next_at == deadline）留一点收尾宽限，确保
+        # floor(soak_seconds/switch_every) 次计划切换都真正触发（消除秒级竞态导致的
+        # 计划达成率抖动）；宽限 < switch_every，不会多触发下一个 tick。
         deadline = traffic_start + args.soak_seconds
-        while time.time() < deadline:
-            time.sleep(min(1.0, max(0.05, deadline - time.time())))
+        boundary_grace = min(0.5, max(0.05, args.switch_every * 0.1))
+        stop_at = deadline + boundary_grace
+        while time.time() < stop_at:
+            time.sleep(min(1.0, max(0.05, stop_at - time.time())))
         duration_s = time.time() - traffic_start
         stop_events.set()
 
@@ -1176,13 +1308,16 @@ def run_soak(args) -> dict:
         prod_after = run_prod_probe(args.prod_probe_cmd)
         production_baseline = None
         if prod_before is not None:
-            same = (prod_before == prod_after)
-            rc_ok = prod_before.get("rc") == 0 and prod_after.get("rc") == 0
+            cmp = compare_prod_probe(prod_before, prod_after)
             production_baseline = {
                 "probe_cmd": args.prod_probe_cmd,
                 "before": prod_before,
                 "after": prod_after,
-                "unchanged": bool(same and rc_ok),
+                "normalized_before": cmp["normalized_before"],
+                "normalized_after": cmp["normalized_after"],
+                "changed_fields": cmp["changed_fields"],
+                "raw_stdout_equal": prod_before.get("stdout") == prod_after.get("stdout"),
+                "unchanged": bool(cmp["unchanged"]),
             }
 
         sampler_snap = sampler.snapshot() if sampler is not None else {
@@ -1233,6 +1368,9 @@ def run_soak(args) -> dict:
             "work_dir": str(work_dir),
             "soak_seconds_requested": args.soak_seconds,
             "switch_every_s": args.switch_every,
+            "planned_transitions": planned["total"],
+            "planned_switch_count": planned["switch"],
+            "planned_rollback_count": planned["rollback"],
             "workers": args.workers,
             "op_delay_ms": args.op_delay_ms,
             "duration_s": round(duration_s, 3),
@@ -1334,8 +1472,10 @@ def main(argv=None) -> int:
     else:
         summary = {k: evidence.get(k) for k in (
             "duration_s", "workers", "total_requests", "raw_5xx", "disconnects", "misroutes",
-            "single_writer_violations", "switch_count", "rollback_count", "final_rows",
-            "expected_rows", "idempotency_dups", "verdict")}
+            "single_writer_violations", "switch_count", "rollback_count",
+            "planned_transitions", "planned_switch_count", "planned_rollback_count",
+            "transition_errors", "final_rows", "expected_rows", "idempotency_dups",
+            "verdict", "verdict_failures")}
         print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if evidence.get("verdict") == "GO" else 1
 
