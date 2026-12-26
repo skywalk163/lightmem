@@ -6,13 +6,18 @@ import (
 	"compress/gzip"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 const testOpID = "op-20261224t010203z-abc123"
@@ -511,6 +516,7 @@ func TestRealBackupPGWithFakeClient(t *testing.T) {
 	tgt := detectTarget(t, f)
 	op := newOpForTest(t, f.root)
 	fake := newFakePG()
+	tgt.Archive.Offline = true // 本用例只验证离线 BLOCKED 语义；在线 minio 见 TestRealBackupMinio*
 	b := &RealBackuper{PG: fake}
 	br, err := b.Backup(context.Background(), op, tgt)
 	if err != nil {
@@ -549,9 +555,13 @@ func TestRealBackupPGWithFakeClient(t *testing.T) {
 			t.Fatalf("backup result leaked secret %q", secret)
 		}
 	}
-	// minio 归档显式阻塞，不产生 archive.tar.gz。
+	// 这里显式置离线（保持原“显式阻塞”反证）：离线/未启用时 minio 不产生 archive.tar.gz，
+	// 也不得有 remote_archive 记录；在线 SigV4 上传链路由下方 TestRealBackupMinio* 覆盖。
 	if findEntry(br, "data/archive.tar.gz") != nil {
-		t.Fatalf("minio archive must not produce a tar entry")
+		t.Fatalf("minio archive must not produce a local tar entry")
+	}
+	if br.RemoteArchive != nil {
+		t.Fatalf("offline minio archive must not record remote archive: %+v", br.RemoteArchive)
 	}
 	blocked := false
 	for _, n := range br.Notes {
@@ -674,4 +684,662 @@ func TestRecoverAndArchiveHelpers(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	_ = buf
+}
+
+// ============================================================================
+// T-1327: minio 远端归档（httptest 伪 S3，SigV4 PUT/HEAD/GET + 校验 + 失败/离线边界）
+// ============================================================================
+
+// fakeS3 是 path-style 伪 S3：/lims-archive/<key>，校验 Authorization 形态、签名头、
+// PUT payload sha 与 X-Amz-Content-Sha256 一致；可注入方法级失败与 GET 内容损坏。
+type fakeS3 struct {
+	mu                sync.Mutex
+	objects           map[string][]byte
+	requests          []string
+	puts              int
+	failOn            map[string]int
+	corruptGET        bool
+	authErrs          []string
+	expectedAccessKey string
+	expectedRegion    string
+}
+
+func newFakeS3() *fakeS3 {
+	return &fakeS3{objects: map[string][]byte{}, failOn: map[string]int{}}
+}
+
+func (s *fakeS3) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		key := strings.TrimPrefix(r.URL.Path, "/lims-archive/")
+		s.requests = append(s.requests, r.Method+" "+key)
+		ak := s.expectedAccessKey
+		if ak == "" {
+			ak = "test-access-key"
+		}
+		region := s.expectedRegion
+		if region == "" {
+			region = "us-east-1"
+		}
+		auth := r.Header.Get("Authorization")
+		if !strings.HasPrefix(auth, "AWS4-HMAC-SHA256 Credential="+ak+"/") ||
+			!strings.Contains(auth, "/"+region+"/s3/aws4_request") ||
+			!strings.Contains(auth, "SignedHeaders=host;x-amz-content-sha256;x-amz-date") ||
+			!strings.Contains(auth, "Signature=") {
+			s.authErrs = append(s.authErrs, r.Method+" "+key+": bad Authorization "+auth)
+			http.Error(w, "bad auth", http.StatusForbidden)
+			return
+		}
+		if r.Header.Get("X-Amz-Date") == "" || r.Header.Get("X-Amz-Content-Sha256") == "" {
+			s.authErrs = append(s.authErrs, r.Method+" "+key+": missing amz signing headers")
+			http.Error(w, "missing amz headers", http.StatusBadRequest)
+			return
+		}
+		if st := s.failOn[r.Method]; st != 0 {
+			http.Error(w, "injected failure", st)
+			return
+		}
+		switch r.Method {
+		case http.MethodPut:
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, "read body", http.StatusInternalServerError)
+				return
+			}
+			if got, want := sha256HexBytes(body), r.Header.Get("X-Amz-Content-Sha256"); got != want {
+				s.authErrs = append(s.authErrs, "PUT "+key+": X-Amz-Content-Sha256 mismatch")
+				http.Error(w, "payload sha mismatch", http.StatusBadRequest)
+				return
+			}
+			s.objects[key] = body
+			s.puts++
+			w.WriteHeader(http.StatusOK)
+		case http.MethodHead:
+			body, ok := s.objects[key]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(body)))
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet:
+			body, ok := s.objects[key]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			if s.corruptGET && strings.HasSuffix(key, "backup-bundle.tar.gz") {
+				body = append([]byte(nil), body...)
+				body[len(body)-1] ^= 0xff
+			}
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(body)))
+			_, _ = w.Write(body)
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
+}
+
+func envMap(m map[string]string) func(string) string {
+	return func(k string) string { return m[k] }
+}
+
+func minioTestOps() *fakeSQLiteOps {
+	st := SQLiteStats{Tables: 1, Memories: 1, Integrity: "ok"}
+	return &fakeSQLiteOps{inspectStats: SQLiteStats{Tables: 1, Memories: 1}, backupStats: st, verifyStats: st}
+}
+
+func bigStatFS(string) (uint64, uint64, error) { return 10, 1 << 40, nil } // total, available
+
+func newMinioTestTarget(t *testing.T, srvURL string) (*fixture, *Target) {
+	t.Helper()
+	f := newFixture(t, fixtureOpts{backend: "sqlite", hasArchive: true, archiveBackend: "minio"})
+	tgt := detectTarget(t, f)
+	if !tgt.Archive.Wired || !tgt.Archive.Remote || tgt.Archive.Offline {
+		t.Fatalf("detected minio archive not wired/remote: %+v", tgt.Archive)
+	}
+	if tgt.Archive.Bucket != "lims-archive" {
+		t.Fatalf("bucket=%q", tgt.Archive.Bucket)
+	}
+	tgt.Archive.Endpoint = srvURL
+	return f, tgt
+}
+
+func notesBlockedMinio(notes []string) bool {
+	for _, n := range notes {
+		if strings.Contains(n, "BLOCKED") && strings.Contains(n, "minio") {
+			return true
+		}
+	}
+	return false
+}
+
+func notesMinioUploaded(notes []string) bool {
+	for _, n := range notes {
+		if strings.Contains(n, "minio archive uploaded") && strings.Contains(n, "verified=true") {
+			return true
+		}
+	}
+	return false
+}
+
+func tarEntriesOfGz(t *testing.T, path string) map[string]bool {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open bundle: %v", err)
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatalf("gzip: %v", err)
+	}
+	tr := tar.NewReader(zr)
+	names := map[string]bool{}
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("tar: %v", err)
+		}
+		names[h.Name] = true
+	}
+	return names
+}
+
+func TestRealBackupMinioArchiveUploadAndVerify(t *testing.T) {
+	ctx := context.Background()
+	s3 := newFakeS3()
+	s3.expectedRegion = "cn-test-1"
+	srv := httptest.NewServer(s3.handler())
+	defer srv.Close()
+
+	f, tgt := newMinioTestTarget(t, srv.URL)
+	tgt.Archive.KeyPrefix = "custom-prefix/" // 规范化去掉首尾斜杠
+	tgt.Archive.Region = "cn-test-1"
+	op := newOpForTest(t, f.root)
+	const secret = "test-secret-key-value-001"
+	fixed := time.Date(2026, 12, 26, 8, 9, 10, 0, time.UTC)
+	b := &RealBackuper{
+		SQLite:            minioTestOps(),
+		StatFS:            bigStatFS,
+		Getenv:            envMap(map[string]string{"LIMS_ARCHIVE_ACCESS_KEY": "test-access-key", "LIMS_ARCHIVE_SECRET_KEY": secret}),
+		ArchiveNow:        func() time.Time { return fixed },
+		ArchiveHTTPClient: srv.Client(),
+	}
+	br, err := b.Backup(ctx, op, tgt)
+	if err != nil {
+		t.Fatalf("backup: %v", err)
+	}
+	s3.mu.Lock()
+	defer s3.mu.Unlock()
+	if len(s3.authErrs) != 0 {
+		t.Fatalf("fake s3 saw signing/header errors: %v", s3.authErrs)
+	}
+	if s3.puts != 3 {
+		t.Fatalf("PUT count=%d want 3 (bundle, sha256, manifest)", s3.puts)
+	}
+	keyDir := "custom-prefix/" + op.ID
+	bundleKey := keyDir + "/backup-bundle.tar.gz"
+	checksumKey := bundleKey + ".sha256"
+	manifestKey := keyDir + "/backup-manifest.json"
+
+	// SigV4 path-style + 顺序：bundle/sha256/manifest 各自 PUT→HEAD→GET。
+	wantSeq := []string{
+		"PUT " + bundleKey, "HEAD " + bundleKey, "GET " + bundleKey,
+		"PUT " + checksumKey, "HEAD " + checksumKey, "GET " + checksumKey,
+		"PUT " + manifestKey, "HEAD " + manifestKey, "GET " + manifestKey,
+	}
+	if strings.Join(s3.requests, "|") != strings.Join(wantSeq, "|") {
+		t.Fatalf("request sequence=%v want %v", s3.requests, wantSeq)
+	}
+
+	ra := br.RemoteArchive
+	if ra == nil {
+		t.Fatalf("remote_archive missing")
+	}
+	if ra.Backend != "minio" || ra.Bucket != "lims-archive" || ra.Endpoint != srv.URL || ra.Region != "cn-test-1" {
+		t.Fatalf("remote_archive target fields=%+v", ra)
+	}
+	if ra.Key != bundleKey || ra.ManifestKey != manifestKey || ra.ChecksumKey != checksumKey {
+		t.Fatalf("remote_archive keys=%+v", ra)
+	}
+	if !ra.Verified || ra.Size <= 0 || len(ra.SHA256) != 64 {
+		t.Fatalf("remote_archive verify fields=%+v", ra)
+	}
+	if ra.UploadedAt != "2026-12-26T08:09:10Z" {
+		t.Fatalf("uploaded_at=%q", ra.UploadedAt)
+	}
+	bundleObj := s3.objects[bundleKey]
+	if bundleObj == nil {
+		t.Fatalf("bundle object not uploaded")
+	}
+	if ra.Size != int64(len(bundleObj)) || ra.SHA256 != sha256HexBytes(bundleObj) {
+		t.Fatalf("remote_archive size/sha mismatch: ra=%+v len=%d", ra, len(bundleObj))
+	}
+	wantChecksum := fmt.Sprintf("%s  backup-bundle.tar.gz\n", ra.SHA256)
+	if got := string(s3.objects[checksumKey]); got != wantChecksum {
+		t.Fatalf("checksum object=%q want %q", got, wantChecksum)
+	}
+	manifestObj := s3.objects[manifestKey]
+	if manifestObj == nil {
+		t.Fatalf("manifest object not uploaded")
+	}
+	var remoteRes BackupResult
+	if err := json.Unmarshal(manifestObj, &remoteRes); err != nil {
+		t.Fatalf("remote manifest not JSON: %v", err)
+	}
+	if remoteRes.RemoteArchive == nil || !remoteRes.RemoteArchive.Verified || remoteRes.RemoteArchive.Key != bundleKey {
+		t.Fatalf("remote manifest remote_archive=%+v", remoteRes.RemoteArchive)
+	}
+	if findEntry(&remoteRes, "data/backup-bundle.tar.gz") == nil {
+		t.Fatalf("remote manifest missing bundle entry: %+v", remoteRes.Entries)
+	}
+
+	// 本地 bundle 文件、entry、manifest 与远端一致；无临时 .archive-* 残留。
+	localBundle, err := op.BackupPath("data/backup-bundle.tar.gz")
+	if err != nil {
+		t.Fatalf("bundle path: %v", err)
+	}
+	if sha, size, err := SHA256File(localBundle); err != nil || sha != ra.SHA256 || size != ra.Size {
+		t.Fatalf("local bundle sha/size mismatch: sha=%q size=%d err=%v", sha, size, err)
+	}
+	if e := findEntry(br, "data/backup-bundle.tar.gz"); e == nil || e.SHA256 != ra.SHA256 || e.Size != ra.Size {
+		t.Fatalf("bundle entry=%+v", e)
+	}
+	manifestPath, err := op.BackupPath("backup_manifest.json")
+	if err != nil {
+		t.Fatalf("manifest path: %v", err)
+	}
+	diskManifest, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	if !bytes.Equal(diskManifest, manifestObj) {
+		t.Fatalf("disk manifest differs from uploaded manifest")
+	}
+	dataDir := filepath.Dir(localBundle)
+	ents, err := os.ReadDir(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, de := range ents {
+		if strings.HasPrefix(de.Name(), ".archive-") {
+			t.Fatalf("temporary archive file left behind: %s", de.Name())
+		}
+	}
+
+	// bundle tar.gz 包含备份载荷，但排除自身、清单与临时文件。
+	names := tarEntriesOfGz(t, localBundle)
+	if !names["files/profile.yaml"] || !names["data/lims.sqlite"] {
+		t.Fatalf("bundle missing expected payload entries: %v", names)
+	}
+	for _, bad := range []string{"backup_manifest.json", "data/backup-bundle.tar.gz"} {
+		if names[bad] {
+			t.Fatalf("bundle must exclude %q: %v", bad, names)
+		}
+	}
+	for n := range names {
+		if strings.HasPrefix(filepath.Base(n), ".archive-") {
+			t.Fatalf("bundle contains temporary file %q", n)
+		}
+	}
+
+	// note 不再 BLOCKED；不泄漏密钥；VerifyBackup 通过。
+	if !notesMinioUploaded(br.Notes) {
+		t.Fatalf("notes missing minio uploaded marker: %v", br.Notes)
+	}
+	if notesBlockedMinio(br.Notes) {
+		t.Fatalf("notes still claim BLOCKED for active minio archive: %v", br.Notes)
+	}
+	blob, _ := json.Marshal(br)
+	if strings.Contains(string(blob), secret) || strings.Contains(string(manifestObj), secret) {
+		t.Fatalf("backup result/manifest leaked archive secret")
+	}
+	if err := b.VerifyBackup(ctx, op, &Manifest{Backups: br}); err != nil {
+		t.Fatalf("VerifyBackup: %v", err)
+	}
+
+	// VerifyBackupResult 拒绝不完整/未校验的 remote_archive 记录。
+	bad := *br
+	raBad := *ra
+	raBad.Verified = false
+	bad.RemoteArchive = &raBad
+	if err := VerifyBackupResult(op, &bad); err == nil || !strings.Contains(err.Error(), "remote archive record") {
+		t.Fatalf("unverified remote archive must be rejected, got %v", err)
+	}
+	bad = *br
+	raBad = *ra
+	raBad.SHA256 = ""
+	bad.RemoteArchive = &raBad
+	if err := VerifyBackupResult(op, &bad); err == nil || !strings.Contains(err.Error(), "remote archive record") {
+		t.Fatalf("remote archive missing sha must be rejected, got %v", err)
+	}
+}
+
+func TestRealBackupMinioCredentialFile(t *testing.T) {
+	ctx := context.Background()
+	const fileSecret = "file-secret-key-value-777"
+	writeCred := func(t *testing.T, f *fixture, mode os.FileMode) string {
+		t.Helper()
+		p := f.sys("var/db/lightmem/archive_creds.env")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := "# minio archive credentials\nLIMS_ARCHIVE_ACCESS_KEY=file-access-key\nLIMS_ARCHIVE_SECRET_KEY=" + fileSecret + "\n"
+		if err := os.WriteFile(p, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	t.Run("permissions too open rejected before any HTTP", func(t *testing.T) {
+		s3 := newFakeS3()
+		srv := httptest.NewServer(s3.handler())
+		defer srv.Close()
+		f, tgt := newMinioTestTarget(t, srv.URL)
+		credPath := writeCred(t, f, 0o644)
+		tgt.Archive.CredentialsFile = credPath
+		op := newOpForTest(t, f.root)
+		b := &RealBackuper{SQLite: minioTestOps(), StatFS: bigStatFS, Getenv: envMap(nil), ArchiveHTTPClient: srv.Client()}
+		br, err := b.Backup(ctx, op, tgt)
+		if err == nil || !strings.Contains(err.Error(), "too open") {
+			t.Fatalf("expected permission rejection, got %v", err)
+		}
+		if strings.Contains(err.Error(), fileSecret) || strings.Contains(err.Error(), "file-access-key") {
+			t.Fatalf("error leaked credential content: %v", err)
+		}
+		if br != nil {
+			t.Fatalf("failed backup must return nil result")
+		}
+		if len(s3.requests) != 0 {
+			t.Fatalf("no HTTP request may be sent when credentials rejected: %v", s3.requests)
+		}
+	})
+
+	t.Run("target credentials_file 0600 succeeds", func(t *testing.T) {
+		s3 := newFakeS3()
+		s3.expectedAccessKey = "file-access-key"
+		srv := httptest.NewServer(s3.handler())
+		defer srv.Close()
+		f, tgt := newMinioTestTarget(t, srv.URL)
+		credPath := writeCred(t, f, 0o600)
+		tgt.Archive.CredentialsFile = credPath
+		op := newOpForTest(t, f.root)
+		b := &RealBackuper{SQLite: minioTestOps(), StatFS: bigStatFS, Getenv: envMap(nil), ArchiveHTTPClient: srv.Client()}
+		br, err := b.Backup(ctx, op, tgt)
+		if err != nil {
+			t.Fatalf("backup with 0600 cred file: %v", err)
+		}
+		if br.RemoteArchive == nil || !br.RemoteArchive.Verified {
+			t.Fatalf("remote archive missing: %+v", br.RemoteArchive)
+		}
+		if len(s3.authErrs) != 0 {
+			t.Fatalf("auth errors: %v", s3.authErrs)
+		}
+		blob, _ := json.Marshal(br)
+		if strings.Contains(string(blob), fileSecret) || strings.Contains(string(blob), "file-access-key") {
+			t.Fatalf("backup result leaked credentials")
+		}
+		if strings.Contains(fmt.Sprintf("%+v", tgt.Archive), fileSecret) {
+			t.Fatalf("target leaked credential content")
+		}
+	})
+
+	t.Run("LIMS_ARCHIVE_CREDENTIALS_FILE env succeeds", func(t *testing.T) {
+		s3 := newFakeS3()
+		s3.expectedAccessKey = "file-access-key"
+		srv := httptest.NewServer(s3.handler())
+		defer srv.Close()
+		f, tgt := newMinioTestTarget(t, srv.URL)
+		credPath := writeCred(t, f, 0o600)
+		tgt.Archive.CredentialsFile = ""
+		op := newOpForTest(t, f.root)
+		b := &RealBackuper{
+			SQLite:            minioTestOps(),
+			StatFS:            bigStatFS,
+			Getenv:            envMap(map[string]string{"LIMS_ARCHIVE_CREDENTIALS_FILE": credPath}),
+			ArchiveHTTPClient: srv.Client(),
+		}
+		br, err := b.Backup(ctx, op, tgt)
+		if err != nil {
+			t.Fatalf("backup with env cred file: %v", err)
+		}
+		if br.RemoteArchive == nil || !br.RemoteArchive.Verified {
+			t.Fatalf("remote archive missing: %+v", br.RemoteArchive)
+		}
+		if len(s3.authErrs) != 0 {
+			t.Fatalf("auth errors: %v", s3.authErrs)
+		}
+	})
+}
+
+func TestRealBackupMinioFailureModes(t *testing.T) {
+	ctx := context.Background()
+	const ak = "AKIAFAILTESTKEY0001"
+	const sk = "SuperSecretArchiveKeyValue-9f3a2b"
+	both := map[string]string{"LIMS_ARCHIVE_ACCESS_KEY": ak, "LIMS_ARCHIVE_SECRET_KEY": sk}
+	cases := []struct {
+		name       string
+		env        func(string) string
+		mutateTgt  func(*Target)
+		s3setup    func(*fakeS3)
+		want       string
+		wantSigned bool
+	}{
+		{"missing credentials", envMap(nil), nil, nil, "archive credentials missing", false},
+		{"incomplete env (access only)", envMap(map[string]string{"LIMS_ARCHIVE_ACCESS_KEY": ak}), nil, nil, "archive credentials incomplete", false},
+		{"incomplete env (secret only)", envMap(map[string]string{"LIMS_ARCHIVE_SECRET_KEY": sk}), nil, nil, "archive credentials incomplete", false},
+		{"credentials file missing", envMap(nil), func(tg *Target) { tg.Archive.CredentialsFile = "/nonexistent/archive_creds.env" }, nil, "archive credentials file", false},
+		{"PUT 403", envMap(both), nil, func(s *fakeS3) { s.failOn[http.MethodPut] = http.StatusForbidden }, "HTTP 403", true},
+		{"PUT 500", envMap(both), nil, func(s *fakeS3) { s.failOn[http.MethodPut] = http.StatusInternalServerError }, "HTTP 500", true},
+		{"HEAD 404", envMap(both), nil, func(s *fakeS3) { s.failOn[http.MethodHead] = http.StatusNotFound }, "HEAD object: HTTP 404", true},
+		{"GET 500", envMap(both), nil, func(s *fakeS3) { s.failOn[http.MethodGet] = http.StatusInternalServerError }, "GET object: HTTP 500", true},
+		{"GET sha256 mismatch", envMap(both), nil, func(s *fakeS3) { s.corruptGET = true }, "GET sha256 mismatch", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s3 := newFakeS3()
+			if tc.s3setup != nil {
+				tc.s3setup(s3)
+			}
+			if tc.wantSigned {
+				s3.expectedAccessKey = ak
+			}
+			srv := httptest.NewServer(s3.handler())
+			defer srv.Close()
+			f, tgt := newMinioTestTarget(t, srv.URL)
+			tgt.Archive.KeyPrefix = ""
+			if tc.mutateTgt != nil {
+				tc.mutateTgt(tgt)
+			}
+			op := newOpForTest(t, f.root)
+			// 恢复 minio 激活态：detectTarget 在空 env 下已置 wired/remote；
+			// mutateTgt 只改凭据路径，不影响激活。
+			b := &RealBackuper{
+				SQLite:            minioTestOps(),
+				StatFS:            bigStatFS,
+				Getenv:            tc.env,
+				ArchiveHTTPClient: srv.Client(),
+			}
+			br, err := b.Backup(ctx, op, tgt)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err=%v want contains %q", err, tc.want)
+			}
+			if br != nil {
+				t.Fatalf("failed backup must not return a result")
+			}
+			if strings.Contains(err.Error(), sk) || strings.Contains(err.Error(), ak) {
+				t.Fatalf("error leaked archive credentials: %v", err)
+			}
+			s3.mu.Lock()
+			authErrs := append([]string(nil), s3.authErrs...)
+			s3.mu.Unlock()
+			if len(authErrs) != 0 {
+				t.Fatalf("unexpected signing errors: %v", authErrs)
+			}
+			// 失败不能留下声称远端成功的备份记录；本地 tar 也不能冒充归档。
+			if p, perr := op.BackupPath("backup_manifest.json"); perr == nil {
+				if data, rerr := os.ReadFile(p); rerr == nil {
+					var mres BackupResult
+					if json.Unmarshal(data, &mres) == nil && mres.RemoteArchive != nil {
+						t.Fatalf("failed backup manifest recorded remote_archive")
+					}
+				}
+			}
+			if e, _ := op.BackupPath("data/archive.tar.gz"); e != "" {
+				if _, serr := os.Stat(e); serr == nil {
+					t.Fatalf("local archive.tar.gz must not be produced as a substitute")
+				}
+			}
+		})
+	}
+}
+
+func TestRealBackupMinioTimeoutFails(t *testing.T) {
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 模拟服务端无响应直到客户端超时取消；加 2s 兜底避免 srv.Close 阻塞测试。
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer srv.Close()
+	f, tgt := newMinioTestTarget(t, srv.URL)
+	op := newOpForTest(t, f.root)
+	b := &RealBackuper{
+		SQLite:            minioTestOps(),
+		StatFS:            bigStatFS,
+		Getenv:            envMap(map[string]string{"LIMS_ARCHIVE_ACCESS_KEY": "test-access-key", "LIMS_ARCHIVE_SECRET_KEY": "secret-timeout-test"}),
+		ArchiveHTTPClient: srv.Client(),
+	}
+	tctx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	br, err := b.Backup(tctx, op, tgt)
+	if err == nil {
+		t.Fatalf("timeout backup must fail, got %+v", br)
+	}
+	if !strings.Contains(err.Error(), "context deadline exceeded") && !strings.Contains(err.Error(), "Client.Timeout") {
+		t.Fatalf("timeout error not surfaced: %v", err)
+	}
+	if strings.Contains(err.Error(), "secret-timeout-test") {
+		t.Fatalf("timeout error leaked secret: %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("timeout took too long: %v", time.Since(start))
+	}
+	if br != nil {
+		t.Fatalf("timeout backup must return nil result")
+	}
+}
+
+func TestRealBackupMinioOfflineAndUnknownBackendBlocked(t *testing.T) {
+	ctx := context.Background()
+	s3 := newFakeS3()
+	srv := httptest.NewServer(s3.handler())
+	defer srv.Close()
+
+	t.Run("offline via env", func(t *testing.T) {
+		f, tgt := newMinioTestTarget(t, srv.URL)
+		op := newOpForTest(t, f.root)
+		b := &RealBackuper{
+			SQLite:            minioTestOps(),
+			StatFS:            bigStatFS,
+			Getenv:            envMap(map[string]string{"LIMS_ARCHIVE_OFFLINE": "1", "LIMS_ARCHIVE_ACCESS_KEY": "test-access-key", "LIMS_ARCHIVE_SECRET_KEY": "k"}),
+			ArchiveHTTPClient: srv.Client(),
+		}
+		br, err := b.Backup(ctx, op, tgt)
+		if err != nil {
+			t.Fatalf("offline backup: %v", err)
+		}
+		if br.RemoteArchive != nil {
+			t.Fatalf("offline minio must not record remote archive: %+v", br.RemoteArchive)
+		}
+		if !notesBlockedMinio(br.Notes) {
+			t.Fatalf("offline minio must stay BLOCKED: %v", br.Notes)
+		}
+	})
+
+	t.Run("offline via target flag", func(t *testing.T) {
+		f, tgt := newMinioTestTarget(t, srv.URL)
+		tgt.Archive.Offline = true
+		op := newOpForTest(t, f.root)
+		b := &RealBackuper{
+			SQLite:            minioTestOps(),
+			StatFS:            bigStatFS,
+			Getenv:            envMap(map[string]string{"LIMS_ARCHIVE_ACCESS_KEY": "test-access-key", "LIMS_ARCHIVE_SECRET_KEY": "k"}),
+			ArchiveHTTPClient: srv.Client(),
+		}
+		br, err := b.Backup(ctx, op, tgt)
+		if err != nil {
+			t.Fatalf("offline backup: %v", err)
+		}
+		if br.RemoteArchive != nil || !notesBlockedMinio(br.Notes) {
+			t.Fatalf("offline target must stay BLOCKED: remote=%+v notes=%v", br.RemoteArchive, br.Notes)
+		}
+	})
+
+	t.Run("unknown backend still blocked", func(t *testing.T) {
+		f, tgt := newMinioTestTarget(t, srv.URL)
+		tgt.Archive.Backend = "s3"
+		tgt.Archive.Wired = false
+		tgt.Archive.Remote = false
+		op := newOpForTest(t, f.root)
+		b := &RealBackuper{SQLite: minioTestOps(), StatFS: bigStatFS, Getenv: envMap(nil), ArchiveHTTPClient: srv.Client()}
+		br, err := b.Backup(ctx, op, tgt)
+		if err != nil {
+			t.Fatalf("unknown backend backup should block via note: %v", err)
+		}
+		if br.RemoteArchive != nil {
+			t.Fatalf("unknown backend must not upload: %+v", br.RemoteArchive)
+		}
+		found := false
+		for _, n := range br.Notes {
+			if strings.Contains(n, "BLOCKED") && strings.Contains(n, "s3") && strings.Contains(n, "not implemented") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("unknown backend must be BLOCKED note: %v", br.Notes)
+		}
+	})
+
+	t.Run("misconfigured endpoint blocked", func(t *testing.T) {
+		f, tgt := newMinioTestTarget(t, srv.URL)
+		tgt.Archive.Endpoint = "ftp://10.0.10.40:9000"
+		tgt.Archive.Wired = true // 即便 wired 标记在，也以配置校验为准
+		op := newOpForTest(t, f.root)
+		b := &RealBackuper{SQLite: minioTestOps(), StatFS: bigStatFS, Getenv: envMap(nil), ArchiveHTTPClient: srv.Client()}
+		br, err := b.Backup(ctx, op, tgt)
+		if err != nil {
+			t.Fatalf("misconfigured archive backup: %v", err)
+		}
+		if br.RemoteArchive != nil {
+			t.Fatalf("misconfigured minio must not upload: %+v", br.RemoteArchive)
+		}
+		found := false
+		for _, n := range br.Notes {
+			if strings.Contains(n, "BLOCKED") && strings.Contains(n, "misconfigured") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("misconfigured minio must warn BLOCKED: %v", br.Notes)
+		}
+	})
+
+	s3.mu.Lock()
+	reqs := append([]string(nil), s3.requests...)
+	s3.mu.Unlock()
+	if len(reqs) != 0 {
+		t.Fatalf("blocked/offline minio must not send any HTTP request: %v", reqs)
+	}
 }

@@ -189,12 +189,17 @@ func TestCLIPlanFamilyPGAndMinioBoundary(t *testing.T) {
 	if rep.Target == nil || rep.Target.PG == nil || rep.Target.PG.Host != "10.0.10.10" || rep.Target.PG.Database != "lims_dsh" {
 		t.Fatalf("pg target not detected: %+v", rep.Target)
 	}
-	if rep.Target.Archive.Backend != "minio" || rep.Target.Archive.Wired {
+	// T-1327：配置有效的 minio 归档 target 不再 BLOCKED（wired+remote），
+	// 且计划不包含本地归档 tar 动作（远端归档由 backup 阶段 SigV4 上传）。
+	if rep.Target.Archive.Backend != "minio" || !rep.Target.Archive.Wired || !rep.Target.Archive.Remote || rep.Target.Archive.Offline {
 		t.Fatalf("archive=%+v", rep.Target.Archive)
 	}
-	warns := strings.Join(rep.Target.Warnings, "\n") + "\n" + strings.Join(rep.Plan.Warnings, "\n")
-	if !strings.Contains(warns, "BLOCKED") {
-		t.Fatalf("minio archive must be explicitly blocked: %s", warns)
+	targetWarns := strings.Join(rep.Target.Warnings, "\n")
+	if strings.Contains(targetWarns, "BLOCKED") {
+		t.Fatalf("configured minio archive target must not be BLOCKED: %s", targetWarns)
+	}
+	if actions := strings.Join(rep.Plan.Actions, "\n"); strings.Contains(actions, "archive.tar.gz") {
+		t.Fatalf("minio plan must not include local archive tar action: %s", actions)
 	}
 	if strings.Join(rep.Plan.Actions, "\n") == "" || !strings.Contains(strings.Join(rep.Plan.BackupNeeds, "\n"), "pg_dump") {
 		t.Fatalf("pg plan missing pg_dump backup need: %+v", rep.Plan)
