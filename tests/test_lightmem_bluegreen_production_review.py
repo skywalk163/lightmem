@@ -70,25 +70,37 @@ def test_引用_T1296_真实数字且保留_T1271_历史_NOGO():
     assert "503`=46" in results or "46 次 `503 E_READ_ONLY`" in results or "503 E_READ_ONLY" in results
 
 
-def test_待补与_blocked_不得写成已满足():
+def test_待补与后续证据更新不得夸大():
     lines = _doc().splitlines()
-    checks = {
-        "长时 soak": ("长时 soak", "待补"),
-        "多活/跨机": ("多活/跨机边界结论", "待补"),
-        "MinIO": ("MinIO 远端归档", "待补"),
+    # 仍待补的三项：必须如实标待补且不得写成已满足
+    pending = {
         "监控与告警": ("监控与告警", "待补"),
         "维护窗口与生产基线": ("0.88 维护窗口与生产基线", "待补"),
+        "回滚演练与责任人": ("回滚预案演练与责任人", "待补"),
     }
-    for name, (keyword, expected_status) in checks.items():
+    for name, (keyword, expected_status) in pending.items():
         matched = [ln for ln in lines if keyword in ln]
         assert matched, f"前置条件表缺少: {name}"
-        # 至少一行状态列/行文如实标待补，且同一行不得标已满足
         assert any(expected_status in ln for ln in matched), f"{name} 必须如实标 {expected_status}"
         for ln in matched:
             assert "已满足" not in ln, f"{name} 不得写成已满足: {ln}"
+    # 2026-12-28 证据更新：soak / 多活边界 / MinIO 三项按后续卡如实更新，且仍不得标已满足
+    updated = {
+        "长时 soak（72h 级稳定运行）": ("已补证", "T-1345", "120/120"),
+        "多活/跨机边界结论": ("已补证", "T-1326", "不支持"),
+        "MinIO 远端归档": ("已实现", "T-1327", "0.88 真连"),
+    }
+    for keyword, needles in updated.items():
+        matched = [ln for ln in lines if keyword in ln]
+        assert matched, f"前置条件表缺少: {keyword}"
+        assert any(all(n in ln for n in needles) for ln in matched), (
+            f"{keyword} 缺少 2026-12-28 证据更新标记 {needles}")
+        for ln in matched:
+            assert "已满足" not in ln, f"{keyword} 不得写成已满足: {ln}"
     text = _doc()
-    for task in ("T-1324", "T-1325", "T-1326", "T-1327"):
+    for task in ("T-1324", "T-1325", "T-1326", "T-1327", "T-1343", "T-1344", "T-1345"):
         assert task in text, f"缺少后续任务引用: {task}"
+    assert "历史 NO-GO 保留" in text or "历史 NO-GO" in text
     assert "BLOCKED" in text and "blocked" in text
     assert "不承诺" in text and "不在承诺" in text
 
