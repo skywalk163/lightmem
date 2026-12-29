@@ -28,10 +28,12 @@ CLI
     python scripts/fde_memory.py check <file> [--strict] [--json]
     python scripts/fde_memory.py from-discovery <discovery.md> [--out 文件] [--force] [--dry-run]
     python scripts/fde_memory.py redact <file> [--out 副本] [--force]
+    python scripts/fde_memory.py diff <a.json> <b.json> [--json]
 
 `from-discovery`（T-1408）：从 `discovery/<组>.md` 抽草稿，**只抽不编**——文档没有的字段留空。
 `redact` / `check --strict`（T-1409）：业务记忆快照会进 hiveteam 业务视图，不许夹带内部路径 /
 内网地址 / 内部机器名 / 密钥；`redact` 出脱敏副本（不改原文件），`check --strict` 命中即 ERROR。
+`diff`（T-1435）：只读比较两份快照，输出各列表 added / removed / changed。
 """
 
 from __future__ import annotations
@@ -45,6 +47,8 @@ import sys
 from pathlib import Path
 
 SCHEMA = "fde.memory/v1"
+DIFF_SCHEMA = "fde.memory.diff/v1"
+DIFF_FIELDS = ("glossary", "stakeholders", "compliance_redlines", "data_quirks", "history")
 SERIES_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SUFFIX = ".memory.json"
@@ -773,6 +777,128 @@ def draft_from_discovery(doc_text, doc_path=None, now=None, today=None) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# 快照差异（T-1435：只读）
+# --------------------------------------------------------------------------- #
+def _diff_key(field: str, item):
+    """自然键：glossary 按 term（忽略大小写）、stakeholders 按 name、
+    红线/quirks 按文本、history 按 date+summary。"""
+    if field == "glossary":
+        if isinstance(item, dict):
+            return str(item.get("term", "")).strip().lower()
+        return str(item).strip().lower()
+    if field == "stakeholders":
+        if isinstance(item, dict):
+            return str(item.get("name", "")).strip()
+        return str(item).strip()
+    if field == "history":
+        if isinstance(item, dict):
+            return (str(item.get("date", "")).strip(), str(item.get("summary", "")).strip())
+        return str(item).strip()
+    return str(item).strip() if field in ("compliance_redlines", "data_quirks") else str(item)
+
+
+def _diff_field(field: str, old_items: list, new_items: list) -> dict:
+    added: list = []
+    removed: list = []
+    changed: list = []
+
+    old_map: dict = {}
+    for item in old_items:
+        old_map.setdefault(_diff_key(field, item), item)
+    new_map: dict = {}
+    for item in new_items:
+        new_map.setdefault(_diff_key(field, item), item)
+
+    for key, item in new_map.items():
+        if key not in old_map:
+            added.append(item)
+    for key, item in old_map.items():
+        if key not in new_map:
+            removed.append(item)
+
+    if field in ("glossary", "stakeholders"):
+        value_field = "meaning" if field == "glossary" else "role"
+        key_field = "term" if field == "glossary" else "name"
+        for key, old_item in old_map.items():
+            if key not in new_map:
+                continue
+            new_item = new_map[key]
+            old_val = old_item.get(value_field) if isinstance(old_item, dict) else None
+            new_val = new_item.get(value_field) if isinstance(new_item, dict) else None
+            if old_val != new_val:
+                shown_key = old_item.get(key_field, key) if isinstance(old_item, dict) else key
+                changed.append({"key": str(shown_key), "old": old_val, "new": new_val})
+
+    return {"added": added, "removed": removed, "changed": changed}
+
+
+def diff_snapshots(a: dict, b: dict) -> dict:
+    """纯函数：比较两份快照，返回 `fde.memory.diff/v1` 结构（不改入参）。"""
+    _check_snapshot_shape(a)
+    _check_snapshot_shape(b)
+    out = {"schema": DIFF_SCHEMA, "a": a.get("series"), "b": b.get("series")}
+    for field in DIFF_FIELDS:
+        out[field] = _diff_field(field, a.get(field, []), b.get(field, []))
+    return out
+
+
+_DIFF_LABELS = {
+    "glossary": "业务术语",
+    "stakeholders": "干系人",
+    "compliance_redlines": "合规红线",
+    "data_quirks": "数据 quirks",
+    "history": "阶段历史",
+}
+
+
+def _diff_render_item(field: str, item) -> str:
+    if isinstance(item, dict):
+        if field == "glossary":
+            return f"{item.get('term', '')}：{item.get('meaning', '')}"
+        if field == "stakeholders":
+            return f"{item.get('name', '')}（{item.get('role', '')}）"
+        if field == "history":
+            return f"{item.get('date', '')}：{item.get('summary', '')}"
+        return json.dumps(item, ensure_ascii=False)
+    return str(item)
+
+
+def format_diff_markdown(diff: dict) -> str:
+    """把 diff 结果渲染成 Markdown；完全无差异时只输出「无变化」。"""
+    has_any = any(
+        diff.get(field, {}).get(kind)
+        for field in DIFF_FIELDS
+        for kind in ("added", "removed", "changed")
+    )
+    if not has_any:
+        return "无变化"
+
+    lines = [f"# 业务记忆差异：{diff.get('a', '')} → {diff.get('b', '')}", ""]
+    for field in DIFF_FIELDS:
+        section = diff.get(field, {"added": [], "removed": [], "changed": []})
+        lines.append(f"## {field}（{_DIFF_LABELS[field]}）")
+        lines.append("")
+        if not any(section.get(kind) for kind in ("added", "removed", "changed")):
+            lines.append("（无变化）")
+            lines.append("")
+            continue
+        if section.get("added"):
+            lines.append("### 新增")
+            lines.extend(f"- {_diff_render_item(field, item)}" for item in section["added"])
+            lines.append("")
+        if section.get("removed"):
+            lines.append("### 删除")
+            lines.extend(f"- {_diff_render_item(field, item)}" for item in section["removed"])
+            lines.append("")
+        if section.get("changed"):
+            lines.append("### 修改")
+            for item in section["changed"]:
+                lines.append(f"- {item.get('key', '')}：{item.get('old', '')} → {item.get('new', '')}")
+            lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+# --------------------------------------------------------------------------- #
 # 导出
 # --------------------------------------------------------------------------- #
 def export_json(data: dict) -> str:
@@ -927,6 +1053,11 @@ def main(argv: list[str] | None = None) -> int:
     p_from.add_argument("--force", action="store_true", help="目标已存在时覆盖")
     p_from.add_argument("--dry-run", action="store_true", dest="dry_run", help="只打印草稿，不写文件")
 
+    p_diff = sub.add_parser("diff", help="比较两份业务记忆快照（只读）")
+    p_diff.add_argument("a")
+    p_diff.add_argument("b")
+    p_diff.add_argument("--json", action="store_true", dest="as_json")
+
     p_red = sub.add_parser("redact", help="输出脱敏副本（命中替换 [已脱敏]，默认不改原文件）")
     p_red.add_argument("file")
     p_red.add_argument("--out", default=None, help="副本路径（默认 <组>.redacted.json）")
@@ -1013,6 +1144,16 @@ def main(argv: list[str] | None = None) -> int:
                 raise FdeMemoryError(f"快照已存在：{out}（要覆盖请加 --force）")
             save_snapshot(out, draft)
             print(f"已生成草稿：{out}")
+            return 0
+        if args.cmd == "diff":
+            pa, pb = Path(args.a), Path(args.b)
+            report = diff_snapshots(load_snapshot(pa), load_snapshot(pb))
+            report["a"] = str(pa)
+            report["b"] = str(pb)
+            if args.as_json:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            else:
+                print(format_diff_markdown(report))
             return 0
         if args.cmd == "redact":
             src = Path(args.file)
