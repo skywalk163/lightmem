@@ -26,6 +26,9 @@ CLI
     python scripts/fde_memory.py add-history <file> --summary 摘要 [--date YYYY-MM-DD]
     python scripts/fde_memory.py export <file> [--md | --json]
     python scripts/fde_memory.py check <file> [--strict] [--json]
+    python scripts/fde_memory.py from-discovery <discovery.md> [--out 文件] [--force] [--dry-run]
+
+`from-discovery`（T-1408）：从 `discovery/<组>.md` 抽草稿，**只抽不编**——文档没有的字段留空。
 """
 
 from __future__ import annotations
@@ -365,6 +368,288 @@ def check_snapshot(data, path=None, strict: bool = False) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# 从 Discovery 文档抽草稿（T-1408：只抽不编）
+#
+# 解析对象（`discovery/<组>.md`，T-1395 模板 v0.2）：
+#   * 机读行 `> 关联任务组：<组>`、`> 业务负责人签字：<姓名>（<角色>）`、`> 当前状态：...`；
+#   * 8 字段表格 `| 字段 | 内容 |`（兼容 `- 字段：内容` 写法）；
+#   * 可选节 `## 业务术语表`（`| 术语 | 含义 | 业务方说法 |`）、
+#     `## 组织与干系人`（`| 姓名 | 角色 | 关注点 |`）、`## 合规红线`、`## 数据 quirks`（无序列表）。
+#
+# 抽取口径（都是「照抄」，缺了就留空，不写占位假值）：
+#   * `glossary.meaning` 取「含义」列；该列为空时退到「业务方说法」列（原文照抄，不改写）；
+#   * `stakeholders` 只有姓名 / 角色两字段（契约如此），「关注点」列不外扩；
+#   * 含 `<`（模板占位）或以「（示例）」结尾的项视为模板残留，跳过不抽；
+#   * 自由文本（8 字段正文）不参与术语/红线/quirks 抽取——不从散文里硬造条目。
+# --------------------------------------------------------------------------- #
+DISCOVERY_FIELDS = (
+    "客户原始诉求",
+    "真实问题假设",
+    "伪需求 / 排除项",
+    "最小验证实验",
+    "成功标准",
+    "业务负责人签字",
+    "当前状态",
+    "关联任务组",
+)
+
+SECTION_GLOSSARY = "业务术语表"
+SECTION_STAKEHOLDERS = "组织与干系人"
+SECTION_REDLINES = "合规红线"
+SECTION_QUIRKS = "数据 quirks"
+
+_MACHINE_LINE_RE = re.compile(r"^>\s*(?P<key>[^：:]{1,24}?)\s*[：:]\s*(?P<val>\S.*?)\s*$")
+_FIELD_LINE_RE = re.compile(r"^[-*+]\s*(?P<key>[^：:]{1,24}?)\s*[：:]\s*(?P<val>.*)$")
+_HEADING_RE = re.compile(r"^(?P<hashes>#{1,6})\s+(?P<text>.*?)\s*$")
+_LIST_ITEM_RE = re.compile(r"^[-*+]\s+(?P<text>\S.*?)\s*$")
+_SIGNER_RE = re.compile(r"^(?P<name>[^（()]+?)\s*[（(]\s*(?P<role>[^）)]*?)\s*[）)]\s*$")
+_TABLE_SEP_RE = re.compile(r"^:?-{2,}:?$")
+
+_PLACEHOLDER_VALUES = {"", "-", "—", "（无）", "(无)", "无", "待补充", "TBD", "todo"}
+
+
+def _is_placeholder(value) -> bool:
+    """空值或模板占位（含 `<`、等于「无 / 待补充」等）——视为文档没写。"""
+    text = str(value or "").strip()
+    if text.lower() in {v.lower() for v in _PLACEHOLDER_VALUES}:
+        return True
+    if "<" in text or "＜" in text:
+        return True
+    return False
+
+
+def _is_example_line(value) -> bool:
+    """模板示例行（`…（示例）` / `…（示例行）`）——不当真数据抽。"""
+    text = str(value or "").strip()
+    return bool(re.search(r"[（(]\s*示例[^）)]*[）)]\s*$", text))
+
+
+def _table_cells(line: str) -> list:
+    """把 `| a | b | c |` 拆成单元格；不成表格行返回空列表。"""
+    text = line.strip()
+    if not text.startswith("|"):
+        return []
+    parts = text.split("|")
+    if parts and not parts[0].strip():
+        parts = parts[1:]
+    if parts and not parts[-1].strip():
+        parts = parts[:-1]
+    return [p.strip() for p in parts]
+
+
+def _is_sep_row(cells) -> bool:
+    return bool(cells) and all(_TABLE_SEP_RE.fullmatch(c.replace(" ", "")) for c in cells if c) and any(cells)
+
+
+def _split_sections(lines) -> tuple:
+    """返回 (顶层行, {可选节名: 该节内容行})。节内再出现的同级标题即结束该节。"""
+    top = []
+    sections: dict[str, list] = {}
+    current = None
+    current_level = 0
+    for line in lines:
+        m = _HEADING_RE.match(line)
+        if m:
+            level = len(m.group("hashes"))
+            title = m.group("text").strip()
+            bare = re.sub(r"^[\d.\s、]+", "", title).strip()
+            if level <= current_level and current is not None:
+                current = None
+            if bare in (SECTION_GLOSSARY, SECTION_STAKEHOLDERS, SECTION_REDLINES, SECTION_QUIRKS):
+                current = bare
+                current_level = level
+                sections.setdefault(current, [])
+                continue
+            if current is None:
+                top.append(line)
+            elif level <= current_level:
+                current = None
+                top.append(line)
+            else:
+                sections[current].append(line)
+            continue
+        if current is None:
+            top.append(line)
+        else:
+            sections[current].append(line)
+    return top, sections
+
+
+def _parse_discovery_tables(top_lines, fields: dict) -> None:
+    """8 字段：表格行取第二列；`- 字段：内容` 也认。占位值不写入。"""
+    for line in top_lines:
+        cells = _table_cells(line)
+        if len(cells) >= 2 and not _is_sep_row(cells):
+            key = cells[0]
+            if key in DISCOVERY_FIELDS or "排除项" in key:
+                if not _is_placeholder(cells[1]):
+                    fields.setdefault(key, cells[1])
+                continue
+        m = _FIELD_LINE_RE.match(line)
+        if m:
+            key = m.group("key").strip()
+            if key in DISCOVERY_FIELDS or "排除项" in key:
+                if not _is_placeholder(m.group("val")):
+                    fields.setdefault(key, m.group("val").strip())
+
+
+def _parse_glossary(lines) -> list:
+    out = []
+    for line in lines:
+        cells = _table_cells(line)
+        if not cells or _is_sep_row(cells):
+            continue
+        if cells[0] in ("术语", "概念") or (len(cells) > 1 and cells[1] in ("含义", "业务含义")):
+            continue  # 表头
+        term = cells[0] if cells else ""
+        meaning = cells[1] if len(cells) > 1 else ""
+        if not meaning:
+            meaning = cells[2] if len(cells) > 2 else ""
+        if _is_placeholder(term) or _is_placeholder(meaning) or _is_example_line(term) or _is_example_line(meaning):
+            continue
+        out.append({"term": term, "meaning": meaning})
+    return _dedupe_dicts(out, "term")
+
+
+def _parse_stakeholders(lines) -> list:
+    out = []
+    for line in lines:
+        cells = _table_cells(line)
+        if not cells or _is_sep_row(cells):
+            continue
+        if cells[0] in ("姓名", "名字", "干系人"):
+            continue  # 表头
+        name = cells[0] if cells else ""
+        role = cells[1] if len(cells) > 1 else ""
+        if _is_placeholder(name) or _is_placeholder(role):
+            continue  # 只有姓名没角色也不编：契约要求两项都非空
+        if _is_example_line(name) or _is_example_line(role):
+            continue
+        out.append({"name": name, "role": role})
+    return _dedupe_dicts(out, "name")
+
+
+def _parse_list_section(lines) -> list:
+    out = []
+    for line in lines:
+        m = _LIST_ITEM_RE.match(line)
+        if not m:
+            continue
+        text = m.group("text")
+        if _is_placeholder(text) or _is_example_line(text):
+            continue
+        out.append(text)
+    return _dedupe(out)
+
+
+def _dedupe(items) -> list:
+    seen = set()
+    out = []
+    for item in items:
+        if item in seen:
+            continue
+        seen.add(item)
+        out.append(item)
+    return out
+
+
+def _dedupe_dicts(items, key: str) -> list:
+    seen = set()
+    out = []
+    for item in items:
+        k = str(item.get(key, "")).strip().lower()
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        out.append(item)
+    return out
+
+
+def parse_discovery_doc(text) -> dict:
+    """解析 Discovery 文档（md 文本）。返回抽到的原文，不做任何补写。"""
+    if not isinstance(text, str):
+        raise FdeMemoryError("Discovery 文档内容必须是字符串")
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    top_lines, sections = _split_sections(lines)
+
+    machine = {}
+    for line in top_lines:
+        m = _MACHINE_LINE_RE.match(line)
+        if m and not _is_placeholder(m.group("val")):
+            machine.setdefault(m.group("key").strip(), m.group("val").strip())
+
+    fields: dict = {}
+    _parse_discovery_tables(top_lines, fields)
+
+    series = machine.get("关联任务组") or fields.get("关联任务组")
+    signer_raw = machine.get("业务负责人签字") or fields.get("业务负责人签字")
+    status = machine.get("当前状态") or fields.get("当前状态")
+
+    signer_name = signer_role = None
+    if signer_raw:
+        m = _SIGNER_RE.match(signer_raw)
+        if m:
+            signer_name = m.group("name").strip()
+            signer_role = m.group("role").strip() or None
+        else:
+            signer_name = signer_raw.strip()
+
+    return {
+        "series": (series or "").strip() or None,
+        "status": (status or "").strip() or None,
+        "signer_name": signer_name or None,
+        "signer_role": signer_role,
+        "fields": fields,
+        "has_glossary_section": SECTION_GLOSSARY in sections,
+        "has_stakeholders_section": SECTION_STAKEHOLDERS in sections,
+        "has_redlines_section": SECTION_REDLINES in sections,
+        "has_quirks_section": SECTION_QUIRKS in sections,
+        "glossary": _parse_glossary(sections.get(SECTION_GLOSSARY, [])),
+        "stakeholders": _parse_stakeholders(sections.get(SECTION_STAKEHOLDERS, [])),
+        "compliance_redlines": _parse_list_section(sections.get(SECTION_REDLINES, [])),
+        "data_quirks": _parse_list_section(sections.get(SECTION_QUIRKS, [])),
+    }
+
+
+def draft_from_discovery(doc_text, doc_path=None, now=None, today=None) -> dict:
+    """生成 `fde.memory/v1` 草稿：文档没有的数组留空，不写占位假值。"""
+    parsed = parse_discovery_doc(doc_text)
+
+    series = parsed["series"]
+    if not series and doc_path is not None:
+        series = Path(doc_path).stem  # 关联任务组缺失 → 退到文件名
+    if not valid_series(series):
+        raise FdeMemoryError(
+            f"组名不合法：{series!r}（关联任务组缺失且文件名不是 slug {SERIES_RE.pattern}）"
+        )
+
+    data = empty_snapshot(series, now=now)
+
+    stakeholders = []
+    if parsed["signer_name"] and parsed["signer_role"]:
+        stakeholders.append({"name": parsed["signer_name"], "role": parsed["signer_role"]})
+    stakeholders.extend(parsed["stakeholders"])
+    data["stakeholders"] = _dedupe_dicts(stakeholders, "name")
+
+    data["glossary"] = parsed["glossary"]
+    data["compliance_redlines"] = parsed["compliance_redlines"]
+    data["data_quirks"] = parsed["data_quirks"]
+
+    if today is None:
+        if isinstance(now, dt.datetime):
+            today = now.date().isoformat()
+        elif isinstance(now, str):
+            try:
+                today = dt.datetime.fromisoformat(now.replace("Z", "+00:00")).date().isoformat()
+            except ValueError:
+                today = now[:10]
+        else:
+            today = dt.date.today().isoformat()
+    data["history"] = [{"date": today, "summary": "从 discovery 文档生成草稿"}]
+    return data
+
+
+# --------------------------------------------------------------------------- #
 # 导出
 # --------------------------------------------------------------------------- #
 def export_json(data: dict) -> str:
@@ -513,6 +798,12 @@ def main(argv: list[str] | None = None) -> int:
     p_chk.add_argument("--strict", action="store_true")
     p_chk.add_argument("--json", action="store_true", dest="as_json")
 
+    p_from = sub.add_parser("from-discovery", help="从 discovery/<组>.md 抽草稿（只抽不编）")
+    p_from.add_argument("discovery")
+    p_from.add_argument("--out", default=None, help="输出文件（默认为 <文档目录>/<组>.memory.json）")
+    p_from.add_argument("--force", action="store_true", help="目标已存在时覆盖")
+    p_from.add_argument("--dry-run", action="store_true", dest="dry_run", help="只打印草稿，不写文件")
+
     args = parser.parse_args(argv)
 
     try:
@@ -579,6 +870,22 @@ def main(argv: list[str] | None = None) -> int:
             report["path"] = str(path)
             _print_report(report, args.as_json)
             return 0 if report["ok"] else 1
+        if args.cmd == "from-discovery":
+            src = Path(args.discovery)
+            if not src.is_file():
+                raise FdeMemoryError(f"Discovery 文档不存在：{src}")
+            doc_text = src.read_text(encoding="utf-8")
+            draft = draft_from_discovery(doc_text, doc_path=src)
+            out = Path(args.out) if args.out else src.with_name(f"{draft['series']}{SUFFIX}")
+            if args.dry_run:
+                print(export_json(draft))
+                print(f"# dry-run：未写入 {out}", file=sys.stderr)
+                return 0
+            if out.exists() and not args.force:
+                raise FdeMemoryError(f"快照已存在：{out}（要覆盖请加 --force）")
+            save_snapshot(out, draft)
+            print(f"已生成草稿：{out}")
+            return 0
         return 2
     except FdeMemoryError as exc:
         print(f"拒绝：{exc}", file=sys.stderr)
