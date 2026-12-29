@@ -44,6 +44,7 @@ CLI
 `publish <file> --to <dir>`（T-1469）：校验后原子发布到业务视图目录 `<dir>/<series>.memory.json`。
 `history save/list/restore`（T-1468）：快照版本历史落盘与一键恢复（默认 dry-run，--apply 才写）。
 `history prune/diff`（T-1513）：按保留数清理旧历史版本（默认 dry-run，--apply 才删）+ 比较两版历史快照。
+`merge <base> <theirs> --out FILE`（T-1514）：合并两份快照（列表按条目去重合并，标量冲突按 --prefer）。
 """
 
 from __future__ import annotations
@@ -1114,6 +1115,146 @@ def merge_snapshot(existing: dict, draft: dict, now=None) -> tuple:
 
 
 # --------------------------------------------------------------------------- #
+# 两份快照合并（T-1514）
+#
+# 口径（与 `from-discovery --merge` 的区别：这里合并的是两份都合法的快照文件）：
+#   * 列表字段（glossary/stakeholders/compliance_redlines/data_quirks/history）按自然键
+#     （`_diff_key`：term / name / 文本 / date+summary）去重合并：保留 base 顺序，再追加
+#     theirs 中 base 没有的新条目；同键条目保留 base 版本（theirs 只在两端完全相同时计入 kept_theirs）；
+#   * 标量字段（schema 以外的顶层非列表字段，如 series / updated_at）两端不同即记为冲突，
+#     按 `--prefer base|theirs`（缺省 base）取值，并写入 `conflicts`；
+#   * 输出 `--out` 已存在：内容相同 → `action:"unchanged"` 不写；内容不同且无 `--force` → 报错；
+#     `--dry-run` 只出报告不写盘。
+# --------------------------------------------------------------------------- #
+MERGE_SNAPSHOT_PREFER = ("base", "theirs")
+
+
+def merge_snapshots(base: dict, theirs: dict, prefer: str = "base") -> tuple:
+    """合并两份 `fde.memory/v1` 快照（纯函数，不改入参）。
+
+    返回 `(merged, stats)`；stats = `{added, kept_base, kept_theirs, conflicts}`，
+    其中 added / kept_base / kept_theirs 为按字段计数的 dict，conflicts 为
+    `[{"field","base","theirs","chosen"}]`。
+    """
+    if prefer not in MERGE_SNAPSHOT_PREFER:
+        raise FdeMemoryError(f"未知 --prefer 取值：{prefer!r}（可选：base|theirs）")
+    _check_snapshot_shape(base)
+    _check_snapshot_shape(theirs)
+    list_fields = set(DIFF_FIELDS)
+    merged: dict = {"schema": SCHEMA}
+    conflicts: list = []
+
+    scalar_keys = [k for k in base.keys() if k not in list_fields and k != "schema"]
+    for k in theirs.keys():
+        if k in list_fields or k == "schema" or k in scalar_keys:
+            continue
+        scalar_keys.append(k)
+    for key in scalar_keys:
+        in_base, in_theirs = key in base, key in theirs
+        if in_base and in_theirs:
+            base_val, theirs_val = base[key], theirs[key]
+            if base_val == theirs_val:
+                merged[key] = copy.deepcopy(base_val)
+            else:
+                chosen = base_val if prefer == "base" else theirs_val
+                merged[key] = copy.deepcopy(chosen)
+                conflicts.append({
+                    "field": key,
+                    "base": copy.deepcopy(base_val),
+                    "theirs": copy.deepcopy(theirs_val),
+                    "chosen": copy.deepcopy(chosen),
+                })
+        elif in_base:
+            merged[key] = copy.deepcopy(base[key])
+        else:
+            merged[key] = copy.deepcopy(theirs[key])
+
+    added: dict = {}
+    kept_base: dict = {}
+    kept_theirs: dict = {}
+    for field in DIFF_FIELDS:
+        base_items = list(base.get(field, []))
+        base_by_key: dict = {}
+        for item in base_items:
+            base_by_key.setdefault(_diff_key(field, item), item)
+        result = list(base_items)
+        seen_new: set = set()
+        added_n = 0
+        kept_theirs_n = 0
+        for item in theirs.get(field, []):
+            key = _diff_key(field, item)
+            if key in base_by_key:
+                if base_by_key[key] == item:
+                    kept_theirs_n += 1  # 两端完全相同的条目：去重后仍算 theirs 被保留
+                continue  # 同键不同内容：保留 base 版本
+            if key in seen_new:
+                continue
+            seen_new.add(key)
+            result.append(item)
+            added_n += 1
+            kept_theirs_n += 1
+        merged[field] = result
+        added[field] = added_n
+        kept_base[field] = len(base_items)
+        kept_theirs[field] = kept_theirs_n
+    return merged, {
+        "added": added,
+        "kept_base": kept_base,
+        "kept_theirs": kept_theirs,
+        "conflicts": conflicts,
+    }
+
+
+def merge_snapshot_files(base_file, theirs_file, out_file, prefer: str = "base",
+                         force: bool = False, dry_run: bool = False) -> dict:
+    """合并两份快照文件并写出 `--out`，返回报告 dict。"""
+    base_data = load_snapshot(base_file)
+    theirs_data = load_snapshot(theirs_file)
+    merged, stats = merge_snapshots(base_data, theirs_data, prefer=prefer)
+    content = (json.dumps(merged, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    digest = _sha256_bytes(content)
+    out_path = Path(out_file)
+    report = {
+        "path": str(out_path),
+        "written": False,
+        "action": "written",
+        "added": stats["added"],
+        "kept_base": stats["kept_base"],
+        "kept_theirs": stats["kept_theirs"],
+        "conflicts": stats["conflicts"],
+        "sha256": digest,
+    }
+    if out_path.exists():
+        if out_path.is_dir():
+            raise FdeMemoryError(f"输出路径是目录：{out_path}")
+        try:
+            old = out_path.read_bytes()
+        except OSError as exc:
+            raise FdeMemoryError(f"读取输出文件失败：{out_path}（{exc}）") from exc
+        if old == content:
+            report["action"] = "unchanged"
+            return report
+        if not force:
+            raise FdeMemoryError(f"输出文件已存在且内容不同：{out_path}（要覆盖请加 --force）")
+    if dry_run:
+        report["action"] = "dry_run"
+        return report
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_name(out_path.name + f".tmp.{os.getpid()}")
+    try:
+        tmp.write_bytes(content)
+        os.replace(tmp, out_path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    report["written"] = True
+    return report
+
+
+# --------------------------------------------------------------------------- #
 # 快照差异（T-1435：只读）
 # --------------------------------------------------------------------------- #
 def _diff_key(field: str, item):
@@ -1803,6 +1944,17 @@ def main(argv: list[str] | None = None) -> int:
     p_diff.add_argument("b")
     p_diff.add_argument("--json", action="store_true", dest="as_json")
 
+    p_merge_files = sub.add_parser(
+        "merge", help="合并两份业务记忆快照为一份（列表去重合并，标量冲突按 --prefer）")
+    p_merge_files.add_argument("base", help="基准快照（顺序与冲突默认取值来源）")
+    p_merge_files.add_argument("theirs", help="并入的快照（新条目追加在后）")
+    p_merge_files.add_argument("--out", required=True, help="合并输出文件")
+    p_merge_files.add_argument("--prefer", choices=list(MERGE_SNAPSHOT_PREFER), default="base",
+                               help="标量字段冲突取值（缺省 base）")
+    p_merge_files.add_argument("--force", action="store_true", help="输出已存在且内容不同时覆盖")
+    p_merge_files.add_argument("--dry-run", action="store_true", dest="dry_run", help="只出报告不写文件")
+    p_merge_files.add_argument("--json", action="store_true", dest="as_json")
+
     p_query = sub.add_parser("query", help="按关键词检索业务记忆（只读，空态 exit 0）")
     p_query.add_argument("keyword")
     p_query.add_argument("--file", default=None, dest="file", help="快照文件（缺省取 ./discovery 下唯一 <组>.memory.json）")
@@ -2089,6 +2241,30 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(report, ensure_ascii=False, indent=2))
             else:
                 print(format_diff_markdown(report))
+            return 0
+        if args.cmd == "merge":
+            report = merge_snapshot_files(
+                args.base,
+                args.theirs,
+                args.out,
+                prefer=args.prefer,
+                force=bool(args.force),
+                dry_run=bool(args.dry_run),
+            )
+            if args.as_json:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            elif report["action"] == "unchanged":
+                print(f"未变更（内容一致）：{report['path']}")
+            elif report["action"] == "dry_run":
+                print(
+                    f"[dry-run] 将合并写入：{report['path']}（追加 {sum(report['added'].values())} 条，"
+                    f"冲突 {len(report['conflicts'])} 个，sha256={report['sha256']}）"
+                )
+            else:
+                print(
+                    f"已合并：{report['path']}（追加 {sum(report['added'].values())} 条，"
+                    f"冲突 {len(report['conflicts'])} 个，sha256={report['sha256']}）"
+                )
             return 0
         if args.cmd == "query":
             path = Path(args.file) if args.file else _default_snapshot_path()
