@@ -27,8 +27,11 @@ CLI
     python scripts/fde_memory.py export <file> [--md | --json]
     python scripts/fde_memory.py check <file> [--strict] [--json]
     python scripts/fde_memory.py from-discovery <discovery.md> [--out 文件] [--force] [--dry-run]
+    python scripts/fde_memory.py redact <file> [--out 副本] [--force]
 
 `from-discovery`（T-1408）：从 `discovery/<组>.md` 抽草稿，**只抽不编**——文档没有的字段留空。
+`redact` / `check --strict`（T-1409）：业务记忆快照会进 hiveteam 业务视图，不许夹带内部路径 /
+内网地址 / 内部机器名 / 密钥；`redact` 出脱敏副本（不改原文件），`check --strict` 命中即 ERROR。
 """
 
 from __future__ import annotations
@@ -46,10 +49,41 @@ SERIES_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SUFFIX = ".memory.json"
 
-# 隐私/内部信息线索（check 出 WARN；--strict 计入失败）
-_PATH_HINT_RE = re.compile(r"(?:/Users/|/home/|/var/|/opt/|[A-Za-z]:\\)")
-_PRIVATE_IP_RE = re.compile(r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b")
-_SECRET_HINT_RE = re.compile(r"(?i)(?:api[_-]?key|secret|password|passwd|token\s*[:=]|bearer\s+[A-Za-z0-9._-]{8,}|\bsk-[A-Za-z0-9]{8,})")
+# 隐私 / 内部信息泄漏规则（T-1409；口径对齐 hiveteam `scripts/public_projection.py`）：
+#   * `check` 非 strict：只出 WARN（T-1407 既有行为不变）；
+#   * `check --strict`：命中即 ERROR（列出字段路径，非零退出）；
+#   * `redact`：把命中替换成 `[已脱敏]` 写成副本，默认不碰原文件。
+# 内部机器名清单（对齐 hiveteam `DEFAULT_INTERNAL_NAMES`），可用 env 覆盖。
+INTERNAL_NAMES_ENV = "FDE_MEMORY_INTERNAL_NAMES"
+DEFAULT_INTERNAL_NAMES = (
+    "skywalk",
+    "doubao-win",
+    "doubao-win10",
+    "scnet-win",
+    "workbuddy",
+    "fb98-dsh",
+    "fb88-dsh",
+    "mac-trae",
+    "trae-win",
+)
+REDACTED = "[已脱敏]"
+
+# (正则, 泄漏类别)；类别用词与 T-1407 的 WARN 文案保持一致
+_LEAK_PATTERNS = (
+    (re.compile(r"(?<![\w.-])/(?:home|Users|root)/"), "内部路径"),
+    (re.compile(r"\b[A-Za-z]:\\"), "内部路径"),
+    (re.compile(r"\b192\.168\.\d{1,3}\.\d{1,3}\b"), "内网 IP"),
+    (re.compile(r"\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"), "内网 IP"),
+    (re.compile(r"\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b"), "内网 IP"),
+    (re.compile(r"\bnsec1[0-9a-z]{20,}\b", re.I), "凭据/密钥"),
+    (re.compile(r"(?i)\b(?:api[_-]?key|secret|password|passwd|token|bearer)\b\s*[:=]\s*\S+"), "凭据/密钥"),
+    (re.compile(r"\bsk-[A-Za-z0-9]{8,}"), "凭据/密钥"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{16,}\b"), "凭据/密钥"),
+)
+
+# 64 位 hex 只在「键名像密钥」时才算泄漏（对齐 hiveteam 的 assert_public）
+_SECRET_KEY_RE = re.compile(r"(?:secret|private|passwd|password|token|nsec|_key$|keyfile)", re.I)
+_HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
 class FdeMemoryError(ValueError):
@@ -222,21 +256,108 @@ def add_history(data: dict, summary, date=None, now=None) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# 校验
+# 隐私脱敏（T-1409）
 # --------------------------------------------------------------------------- #
-def _scan_privacy(text: str, where: str, warnings: list) -> None:
+def internal_names() -> tuple:
+    """内部机器名清单：`FDE_MEMORY_INTERNAL_NAMES`（逗号分隔）可覆盖默认值。"""
+    raw = os.environ.get(INTERNAL_NAMES_ENV, "").strip()
+    if not raw:
+        return DEFAULT_INTERNAL_NAMES
+    names = tuple(x.strip() for x in raw.split(",") if x.strip())
+    return names or DEFAULT_INTERNAL_NAMES
+
+
+def _internal_name_re(name: str):
+    """机器名边界匹配：前后不接词字符 / 点 / 连字符（与 hiveteam 一致）。"""
+    return re.compile(r"(?<![\w.-])%s(?![\w.-])" % re.escape(name))
+
+
+def text_leaks(text) -> list:
+    """扫一段文本，返回 [(类别, 命中片段)]（不含机器名）。"""
     if not isinstance(text, str):
-        return
-    if _PATH_HINT_RE.search(text):
-        warnings.append(f"{where} 疑似含内部路径")
-    if _PRIVATE_IP_RE.search(text):
-        warnings.append(f"{where} 疑似含内网 IP")
-    if _SECRET_HINT_RE.search(text):
-        warnings.append(f"{where} 疑似含凭据/密钥")
+        return []
+    found = []
+    for pattern, kind in _LEAK_PATTERNS:
+        for m in pattern.finditer(text):
+            found.append((kind, m.group(0)[:80]))
+    for name in internal_names():
+        if len(name) < 4:
+            continue  # 太短的机器名容易误伤业务词，与 hiveteam 同口径
+        for m in _internal_name_re(name).finditer(text):
+            found.append(("内部机器名", m.group(0)))
+    return found
+
+
+def find_leaks(data, path: str = "") -> list:
+    """递归找泄漏：返回 [{"path", "kind", "sample"}]，path 是字段路径。"""
+    leaks: list = []
+    if isinstance(data, dict):
+        for key, value in data.items():
+            here = f"{path}.{key}" if path else str(key)
+            if isinstance(value, str) and _SECRET_KEY_RE.search(str(key)) and _HEX64_RE.match(value.strip()):
+                leaks.append({"path": here, "kind": "凭据/密钥", "sample": value.strip()[:16] + "…"})
+                continue
+            leaks.extend(find_leaks(value, here))
+        return leaks
+    if isinstance(data, (list, tuple)):
+        for index, item in enumerate(data):
+            leaks.extend(find_leaks(item, f"{path}[{index}]" if path else f"[{index}]"))
+        return leaks
+    if isinstance(data, str):
+        seen = set()
+        for kind, sample in text_leaks(data):
+            key = (kind, sample)
+            if key in seen:
+                continue
+            seen.add(key)
+            leaks.append({"path": path or "$", "kind": kind, "sample": sample})
+    return leaks
+
+
+def redact_text(text) -> str:
+    """把泄漏形状替换成 `[已脱敏]`（机器名也一并打码）。"""
+    if not isinstance(text, str):
+        return text
+    out = text
+    for pattern, _kind in _LEAK_PATTERNS:
+        out = pattern.sub(REDACTED, out)
+    for name in internal_names():
+        if len(name) < 4:
+            continue
+        out = _internal_name_re(name).sub(REDACTED, out)
+    return out
+
+
+def redact_snapshot(data):
+    """返回脱敏后的深拷贝（不改入参）；结构与类型保持不变。"""
+    if isinstance(data, dict):
+        out = {}
+        for key, value in data.items():
+            if isinstance(value, str) and _SECRET_KEY_RE.search(str(key)) and _HEX64_RE.match(value.strip()):
+                out[key] = REDACTED
+            else:
+                out[key] = redact_snapshot(value)
+        return out
+    if isinstance(data, list):
+        return [redact_snapshot(item) for item in data]
+    if isinstance(data, str):
+        return redact_text(data)
+    return data
+
+
+def default_redact_path(path) -> Path:
+    """`<组>.memory.json` → 同目录 `<组>.redacted.json`。"""
+    p = Path(path)
+    name = p.name
+    if name.endswith(SUFFIX):
+        name = name[: -len(SUFFIX)] + ".redacted.json"
+    else:
+        name = name + ".redacted.json"
+    return p.with_name(name)
 
 
 def check_snapshot(data, path=None, strict: bool = False) -> dict:
-    """schema / series / 类型 / 空项校验。返回 {"ok", "strict", "errors", "warnings"}。"""
+    """schema / series / 类型 / 空项 / 泄漏校验。返回 {"ok", "strict", "errors", "warnings"}。"""
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -294,8 +415,6 @@ def check_snapshot(data, path=None, strict: bool = False) -> dict:
                 if key in seen_terms:
                     warnings.append(f"{where}.term 重复：{term}")
                 seen_terms.add(key)
-            _scan_privacy(term, where + ".term", warnings)
-            _scan_privacy(meaning, where + ".meaning", warnings)
 
     # stakeholders
     stakeholders = _need_list("stakeholders")
@@ -318,8 +437,6 @@ def check_snapshot(data, path=None, strict: bool = False) -> dict:
                 if name.strip() in seen_names:
                     warnings.append(f"{where}.name 重复：{name}")
                 seen_names.add(name.strip())
-            _scan_privacy(name, where + ".name", warnings)
-            _scan_privacy(role, where + ".role", warnings)
 
     # string lists
     for key, label in (("compliance_redlines", "合规红线"), ("data_quirks", "数据 quirk")):
@@ -337,7 +454,6 @@ def check_snapshot(data, path=None, strict: bool = False) -> dict:
             if item.strip() in seen:
                 warnings.append(f"{where} 重复：{item}")
             seen.add(item.strip())
-            _scan_privacy(item, where, warnings)
 
     # history
     history = _need_list("history")
@@ -360,8 +476,15 @@ def check_snapshot(data, path=None, strict: bool = False) -> dict:
                     errors.append(f"{where}.date 不是合法日期：{day}")
             if not isinstance(summary, str) or not summary.strip():
                 errors.append(f"{where}.summary 为空或不是字符串")
-            _scan_privacy(day, where + ".date", warnings)
-            _scan_privacy(summary, where + ".summary", warnings)
+
+    # 隐私泄漏（T-1409）：非 strict 仍只是 WARN（T-1407 行为不变）；
+    # strict 时升级为 ERROR 并逐条列字段路径。
+    for leak in find_leaks(data):
+        msg = f"{leak['path']} {'含' if strict else '疑似含'}{leak['kind']}"
+        if strict:
+            errors.append(f"{msg}：{leak['sample']}")
+        else:
+            warnings.append(msg)
 
     ok = not errors and (not strict or not warnings)
     return {"ok": ok, "strict": bool(strict), "errors": errors, "warnings": warnings}
@@ -804,6 +927,11 @@ def main(argv: list[str] | None = None) -> int:
     p_from.add_argument("--force", action="store_true", help="目标已存在时覆盖")
     p_from.add_argument("--dry-run", action="store_true", dest="dry_run", help="只打印草稿，不写文件")
 
+    p_red = sub.add_parser("redact", help="输出脱敏副本（命中替换 [已脱敏]，默认不改原文件）")
+    p_red.add_argument("file")
+    p_red.add_argument("--out", default=None, help="副本路径（默认 <组>.redacted.json）")
+    p_red.add_argument("--force", action="store_true", help="副本已存在时覆盖")
+
     args = parser.parse_args(argv)
 
     try:
@@ -885,6 +1013,20 @@ def main(argv: list[str] | None = None) -> int:
                 raise FdeMemoryError(f"快照已存在：{out}（要覆盖请加 --force）")
             save_snapshot(out, draft)
             print(f"已生成草稿：{out}")
+            return 0
+        if args.cmd == "redact":
+            src = Path(args.file)
+            data = load_snapshot(src)
+            out = Path(args.out) if args.out else default_redact_path(src)
+            if out.resolve() == src.resolve():
+                raise FdeMemoryError("redact 不覆盖原文件；请用 --out 指定副本路径")
+            if out.exists() and not args.force:
+                raise FdeMemoryError(f"脱敏副本已存在：{out}（要覆盖请加 --force）")
+            leaks = find_leaks(data)
+            save_snapshot(out, redact_snapshot(data))
+            print(f"已输出脱敏副本：{out}（命中 {len(leaks)} 处）")
+            for leak in leaks:
+                print(f"  - {leak['path']}：{leak['kind']}")
             return 0
         return 2
     except FdeMemoryError as exc:
