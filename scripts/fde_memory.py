@@ -45,6 +45,7 @@ CLI
 `history save/list/restore`（T-1468）：快照版本历史落盘与一键恢复（默认 dry-run，--apply 才写）。
 `history prune/diff`（T-1513）：按保留数清理旧历史版本（默认 dry-run，--apply 才删）+ 比较两版历史快照。
 `merge <base> <theirs> --out FILE`（T-1514）：合并两份快照（列表按条目去重合并，标量冲突按 --prefer）。
+`sign` / `verify`（T-1515）：快照内容完整性签名与验签（fde.memory.sig/v1，HMAC-SHA256）。
 """
 
 from __future__ import annotations
@@ -53,6 +54,7 @@ import argparse
 import copy
 import datetime as dt
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -65,6 +67,8 @@ QUERY_SCHEMA = "fde.memory.query/v1"
 RULES_SCHEMA = "fde.memory.redact-rules/v1"
 SUMMARY_SCHEMA = "fde.memory.redact-summary/v1"
 BUILTIN_RULES_SCHEMA = "fde.memory.rules/v1"
+SIG_SCHEMA = "fde.memory.sig/v1"
+SIG_ALGORITHM = "HMAC-SHA256"
 DIFF_FIELDS = ("glossary", "stakeholders", "compliance_redlines", "data_quirks", "history")
 SERIES_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -1481,6 +1485,123 @@ def publish_snapshot(file, to_dir, dry_run: bool = False, force: bool = False) -
             except OSError:
                 pass
     return out
+# --------------------------------------------------------------------------- #
+# 快照签名与验签（T-1515：fde.memory.sig/v1，HMAC-SHA256）
+#
+#   * `sign <file> --key-file <path>` 产出 `<file>.sig.json`（或 --sig-out）：
+#     {"schema","file","sha256","algorithm","mac","at"}；sha256 为快照原样字节的 sha256，
+#     mac = HMAC-SHA256(key_bytes, sha256_ascii_bytes) 的小写 hex；
+#   * `verify <file> [--sig FILE] [--key-file <path>]`：先比对快照 sha256 与签名一致；
+#     给了 --key-file 时按快照实际 sha256 重算 mac 并比对；不给 key 则 mac 不检查（mac_ok=null）；
+#   * 密钥文件不存在 / 是目录 / 为空 / 路径含 `..`（路径穿越）一律拒绝；
+#   * 不改变 publish / check 既有行为：不强制签名，也不校验签名。
+# --------------------------------------------------------------------------- #
+def _load_sign_key(key_file) -> bytes:
+    """读取 HMAC 密钥字节；不存在 / 空 / 路径穿越 / 非文件一律拒绝（FdeMemoryError）。"""
+    if key_file is None or str(key_file).strip() == "":
+        raise FdeMemoryError("--key-file 不能为空")
+    raw = str(key_file)
+    p = Path(raw).expanduser()
+    if any(part == ".." for part in Path(raw).parts):
+        raise FdeMemoryError(f"拒绝路径穿越的密钥路径：{raw}")
+    if not p.exists():
+        raise FdeMemoryError(f"密钥文件不存在：{p}")
+    if not p.is_file():
+        raise FdeMemoryError(f"密钥路径不是文件：{p}")
+    try:
+        key = p.read_bytes()
+    except OSError as exc:
+        raise FdeMemoryError(f"读取密钥文件失败：{p}（{exc}）") from exc
+    if not key.strip():
+        raise FdeMemoryError(f"密钥文件为空：{p}")
+    return key
+
+
+def _sig_mac(key: bytes, sha256_hex: str) -> str:
+    """mac = HMAC-SHA256(key_bytes, sha256 的 ascii 字节) → 小写 hex。"""
+    return hmac.new(key, sha256_hex.encode("ascii"), hashlib.sha256).hexdigest()
+
+
+def default_sig_path(file) -> Path:
+    """`<file>` → `<file>.sig.json`（与快照同目录）。"""
+    return Path(str(file) + ".sig.json")
+
+
+def sign_snapshot(file, key_file, sig_out=None, now=None) -> dict:
+    """对合法快照签名并写出 `<file>.sig.json`（或 `sig_out`），返回签名报告。"""
+    src = Path(file)
+    load_snapshot(src)  # 必须是合法 fde.memory/v1 才签名
+    key = _load_sign_key(key_file)
+    raw = src.read_bytes()
+    digest = _sha256_bytes(raw)
+    payload = {
+        "schema": SIG_SCHEMA,
+        "file": src.name,
+        "sha256": digest,
+        "algorithm": SIG_ALGORITHM,
+        "mac": _sig_mac(key, digest),
+        "at": _now_iso(now),
+    }
+    target = Path(sig_out) if sig_out else default_sig_path(src)
+    if target.exists() and target.is_dir():
+        raise FdeMemoryError(f"签名输出路径是目录：{target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    tmp = target.with_name(target.name + f".tmp.{os.getpid()}")
+    try:
+        tmp.write_text(content, encoding="utf-8")
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    report = dict(payload)
+    report["sig_path"] = str(target)
+    return report
+
+
+def verify_snapshot(file, sig=None, key_file=None) -> dict:
+    """校验快照签名；返回 `{"ok","sha_ok","mac_checked","mac_ok"}`（不改任何文件）。
+
+    签名文件缺失 / 坏 JSON / schema 或 algorithm 不对、以及给了 `key_file` 但密钥非法 → FdeMemoryError。
+    """
+    src = Path(file)
+    if not src.is_file():
+        raise FdeMemoryError(f"快照文件不存在：{src}")
+    sig_path = Path(sig) if sig else default_sig_path(src)
+    if not sig_path.is_file():
+        raise FdeMemoryError(f"签名文件不存在：{sig_path}")
+    try:
+        payload = json.loads(sig_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise FdeMemoryError(f"签名文件不是合法 JSON：{sig_path}（{exc}）") from exc
+    if not isinstance(payload, dict):
+        raise FdeMemoryError("签名文件顶层必须是 JSON 对象")
+    if payload.get("schema") != SIG_SCHEMA:
+        raise FdeMemoryError(f"签名文件 schema 必须是 {SIG_SCHEMA!r}，收到 {payload.get('schema')!r}")
+    if payload.get("algorithm") != SIG_ALGORITHM:
+        raise FdeMemoryError(
+            f"签名文件 algorithm 必须是 {SIG_ALGORITHM!r}，收到 {payload.get('algorithm')!r}"
+        )
+    try:
+        raw = src.read_bytes()
+    except OSError as exc:
+        raise FdeMemoryError(f"读取快照失败：{src}（{exc}）") from exc
+    digest = _sha256_bytes(raw)
+    sha_ok = hmac.compare_digest(str(payload.get("sha256", "")), digest)
+    if key_file is not None:
+        key = _load_sign_key(key_file)
+        mac_checked = True
+        mac_ok = hmac.compare_digest(str(payload.get("mac", "")), _sig_mac(key, digest))
+    else:
+        mac_checked = False
+        mac_ok = None
+    ok = bool(sha_ok and (mac_ok if mac_checked else True))
+    return {"ok": ok, "sha_ok": bool(sha_ok), "mac_checked": mac_checked, "mac_ok": mac_ok}
+
+
 # 快照版本历史（T-1468：history save / list / restore）
 # --------------------------------------------------------------------------- #
 HISTORY_DIR_ENV = "HIVE_FDE_MEMORY_HISTORY"
@@ -1955,6 +2076,20 @@ def main(argv: list[str] | None = None) -> int:
     p_merge_files.add_argument("--dry-run", action="store_true", dest="dry_run", help="只出报告不写文件")
     p_merge_files.add_argument("--json", action="store_true", dest="as_json")
 
+    p_sign = sub.add_parser("sign", help="对业务记忆快照签名（fde.memory.sig/v1，HMAC-SHA256）")
+    p_sign.add_argument("file")
+    p_sign.add_argument("--key-file", required=True, dest="key_file", help="HMAC 密钥文件（非空）")
+    p_sign.add_argument("--sig-out", default=None, dest="sig_out",
+                        help="签名输出文件（缺省 <file>.sig.json）")
+    p_sign.add_argument("--json", action="store_true", dest="as_json")
+
+    p_verify = sub.add_parser("verify", help="校验快照签名（sha256；给了 --key-file 再重算 mac）")
+    p_verify.add_argument("file")
+    p_verify.add_argument("--sig", default=None, help="签名文件（缺省 <file>.sig.json）")
+    p_verify.add_argument("--key-file", default=None, dest="key_file",
+                          help="给了则用该密钥重算 mac（不给则只比对 sha256）")
+    p_verify.add_argument("--json", action="store_true", dest="as_json")
+
     p_query = sub.add_parser("query", help="按关键词检索业务记忆（只读，空态 exit 0）")
     p_query.add_argument("keyword")
     p_query.add_argument("--file", default=None, dest="file", help="快照文件（缺省取 ./discovery 下唯一 <组>.memory.json）")
@@ -2266,6 +2401,32 @@ def main(argv: list[str] | None = None) -> int:
                     f"冲突 {len(report['conflicts'])} 个，sha256={report['sha256']}）"
                 )
             return 0
+        if args.cmd == "sign":
+            report = sign_snapshot(args.file, args.key_file, sig_out=args.sig_out)
+            if args.as_json:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"已签名：{report['sig_path']}（file={report['file']}，sha256={report['sha256']}，"
+                    f"mac={report['mac']}，at={report['at']}）"
+                )
+            return 0
+        if args.cmd == "verify":
+            report = verify_snapshot(args.file, sig=args.sig, key_file=args.key_file)
+            if args.as_json:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            elif report["ok"]:
+                extra = (
+                    f"，mac_ok={report['mac_ok']}" if report["mac_checked"]
+                    else "（未给 --key-file，未重算 mac）"
+                )
+                print(f"[OK] 签名校验通过：{args.file}{extra}")
+            else:
+                print(
+                    f"[FAIL] 签名校验失败：{args.file}（sha_ok={report['sha_ok']}，"
+                    f"mac_checked={report['mac_checked']}，mac_ok={report['mac_ok']}）"
+                )
+            return 0 if report["ok"] else 1
         if args.cmd == "query":
             path = Path(args.file) if args.file else _default_snapshot_path()
             data = load_snapshot(path)
