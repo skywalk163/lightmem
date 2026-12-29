@@ -7,6 +7,8 @@
 | 文件 | 说明 |
 |---|---|
 | `internal-light.memory.json` | 一份已脱敏的 `fde.memory/v1` 样例（组 `internal-light`，与 `discovery/internal-light.md` 的业务口径一致） |
+| `internal-light.v03.memory.json` | v0.3 业务示意快照（组 `internal-light`，与上一份形成增删改 diff；虚构内容、无敏感信息） |
+| `redact-rules.sample.json` | 合法的 `fde.memory.redact-rules/v1` 规则样例（手机号 / 员工号 / 合同号，假数据演示用） |
 
 样例四类内容各有若干条（术语 3、干系人 3、合规红线 3、数据 quirks 3、阶段历史 2），
 因此 `check --strict` 不会因空数组报 WARN；全部字面已脱敏，**不含**内部路径、内网地址、内部机器名、密钥。
@@ -29,6 +31,47 @@ python scripts/fde_memory.py export examples/fde-memory/internal-light.memory.js
 
 # 演示：把含内部信息的快照洗成脱敏副本（原文件不动）
 python scripts/fde_memory.py redact /tmp/discovery/fde-v02.memory.json --out /tmp/discovery/fde-v02.redacted.json
+```
+
+## v0.3 用法演示（diff / query / merge / 规则）
+
+> 全部离线、纯本地文件；下面的路径与内容都是虚构示意，不写真实客户数据。
+
+### diff：两份快照的增删改一目了然
+
+```sh
+python scripts/fde_memory.py diff \
+  examples/fde-memory/internal-light.memory.json \
+  examples/fde-memory/internal-light.v03.memory.json --json
+```
+
+### query：按关键词检索术语 / 干系人 / 红线 / quirks / 历史
+
+```sh
+python scripts/fde_memory.py query MOU --file examples/fde-memory/internal-light.memory.json --json
+python scripts/fde_memory.py query 不存在关键词 --file examples/fde-memory/internal-light.memory.json  # 无匹配也 exit 0
+```
+
+### from-discovery --merge：增量合并（保留手工条目）
+
+```sh
+# 先用 Discovery 文档生成一份快照（或已有手工维护的快照）
+python scripts/fde_memory.py from-discovery /tmp/demo/discovery/internal-light.md --out /tmp/demo/discovery/internal-light.memory.json
+
+# 再增量合并：只追加 Discovery 抽到的新条目，手工条目原样保留
+python scripts/fde_memory.py from-discovery internal-light --merge --hive-dir /tmp/demo --dry-run
+python scripts/fde_memory.py from-discovery internal-light --merge --hive-dir /tmp/demo --json
+```
+
+### redact --rules + check --summary：可配置脱敏与不回显原文的摘要
+
+```sh
+python scripts/fde_memory.py redact /tmp/demo/discovery/fde-v02.memory.json \
+  --rules examples/fde-memory/redact-rules.sample.json \
+  --out /tmp/demo/discovery/fde-v02.redacted.json --json
+
+python scripts/fde_memory.py check /tmp/demo/discovery/fde-v02.memory.json \
+  --strict --rules examples/fde-memory/redact-rules.sample.json --summary --json
 ```
 
 ## 注意
