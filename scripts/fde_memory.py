@@ -43,6 +43,7 @@ CLI
 `rules list` / `redact --builtin`（T-1471）：内置规则库（显式启用，不改变默认脱敏行为）。
 `publish <file> --to <dir>`（T-1469）：校验后原子发布到业务视图目录 `<dir>/<series>.memory.json`。
 `history save/list/restore`（T-1468）：快照版本历史落盘与一键恢复（默认 dry-run，--apply 才写）。
+`history prune/diff`（T-1513）：按保留数清理旧历史版本（默认 dry-run，--apply 才删）+ 比较两版历史快照。
 """
 
 from __future__ import annotations
@@ -1516,6 +1517,122 @@ def history_restore(series, snap, out, apply: bool = False, force: bool = False,
     return report
 
 
+def _history_dir_guards(history_dir, series) -> Path:
+    """历史目录形态校验：已存在但不是目录 / 系列目录不是目录 → 如实报错（不静默当空历史）。"""
+    try:
+        base = Path(history_dir).expanduser() if history_dir else default_history_dir()
+    except (OSError, RuntimeError) as exc:
+        raise FdeMemoryError(f"历史目录不可用：{history_dir!r}（{exc}）") from exc
+    if base.exists() and not base.is_dir():
+        raise FdeMemoryError(f"历史目录不是目录：{base}")
+    series_dir = _history_series_dir(history_dir, series)
+    if series_dir.exists() and not series_dir.is_dir():
+        raise FdeMemoryError(f"历史系列目录不是目录：{series_dir}")
+    return series_dir
+
+
+def _history_unknown_entries(series_dir: Path) -> list:
+    """系列目录下不符合 `<UTC 时间戳>.json` 命名或不是文件的条目（坏历史目录证据）。"""
+    if not series_dir.is_dir():
+        return []
+    unknown: list = []
+    try:
+        children = sorted(series_dir.iterdir())
+    except OSError as exc:
+        raise FdeMemoryError(f"读取历史目录失败：{series_dir}（{exc}）") from exc
+    for p in children:
+        if p.name.startswith("."):
+            continue
+        if not p.is_file() or not _HISTORY_NAME_RE.match(p.name):
+            unknown.append(p.name)
+    return unknown
+
+
+def history_prune(series, keep, history_dir=None, apply: bool = False) -> dict:
+    """按时间戳保留最新 `keep` 个历史版本，其余删除；默认 dry-run，`apply=True` 才真删。
+
+    返回 `{series, dir, keep, total, apply, dry_run, kept, deleted, kept_count,
+    deleted_count, freed_bytes}`；`kept`/`deleted` 为快照名（时间戳）列表，
+    dry-run 时 `deleted` 列出「将删除」的版本而 `deleted_count` 恒为 0。
+    `keep <= 0` 或坏历史目录（路径不是目录、含无法识别条目）抛 FdeMemoryError。
+    """
+    if isinstance(keep, bool) or not isinstance(keep, int) or keep <= 0:
+        raise FdeMemoryError(f"--keep 必须是正整数（N>=1），收到 {keep!r}")
+    series_dir = _history_dir_guards(history_dir, series)
+    unknown = _history_unknown_entries(series_dir)
+    if unknown:
+        raise FdeMemoryError(
+            f"坏历史目录：{series_dir} 含无法识别的条目：{', '.join(unknown[:5])}"
+            + ("…" if len(unknown) > 5 else "")
+        )
+    try:
+        entries = _history_entries(series_dir)
+    except OSError as exc:
+        raise FdeMemoryError(f"读取历史目录失败：{series_dir}（{exc}）") from exc
+    total = len(entries)
+    cut = max(total - keep, 0)
+    kept = entries[cut:]
+    deleted = entries[:cut]
+    report = {
+        "series": series,
+        "dir": str(series_dir),
+        "keep": keep,
+        "total": total,
+        "apply": bool(apply),
+        "dry_run": not apply,
+        "kept": [e["snap"] for e in kept],
+        "deleted": [e["snap"] for e in deleted],
+        "kept_count": len(kept),
+        "deleted_count": 0,
+        "freed_bytes": 0,
+    }
+    if not apply:
+        return report
+    removed = 0
+    freed = 0
+    for entry in deleted:
+        target = Path(entry["path"])
+        try:
+            size = target.stat().st_size
+            target.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise FdeMemoryError(
+                f"删除历史版本失败：{target}（{exc}）；本次已删除 {removed} 个"
+            ) from exc
+        removed += 1
+        freed += size
+    report["deleted_count"] = removed
+    report["freed_bytes"] = freed
+    return report
+
+
+def _load_history_snapshot(entry: dict) -> dict:
+    """读取一条历史版本的快照内容；坏 JSON / 结构不对抛 FdeMemoryError。"""
+    p = Path(entry["path"])
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise FdeMemoryError(f"历史版本不是合法 JSON：{p}（{exc}）") from exc
+    _check_snapshot_shape(data)
+    return data
+
+
+def history_diff(series, snap_a, snap_b, history_dir=None) -> dict:
+    """比较同一系列的两个历史版本，复用 `diff_snapshots` 语义输出 added/removed/changed。"""
+    series_dir = _history_dir_guards(history_dir, series)
+    entry_a = _resolve_history_snap(series_dir, snap_a)
+    entry_b = _resolve_history_snap(series_dir, snap_b)
+    data_a = _load_history_snapshot(entry_a)
+    data_b = _load_history_snapshot(entry_b)
+    report = diff_snapshots(data_a, data_b)
+    report["a"] = entry_a["snap"]
+    report["b"] = entry_b["snap"]
+    report["series"] = series
+    return report
+
+
 # --------------------------------------------------------------------------- #
 # 导出
 # --------------------------------------------------------------------------- #
@@ -1710,7 +1827,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pub.add_argument("--dry-run", action="store_true", dest="dry_run", help="只报告不写目标")
     p_pub.add_argument("--force", action="store_true", help="目标已存在且内容不同时覆盖")
     p_pub.add_argument("--json", action="store_true", dest="as_json")
-    p_history = sub.add_parser("history", help="快照版本历史：save / list / restore")
+    p_history = sub.add_parser("history", help="快照版本历史：save / list / restore / prune / diff")
     history_sub = p_history.add_subparsers(dest="history_cmd", required=True)
 
     p_hsave = history_sub.add_parser("save", help="校验后把快照存入历史目录")
@@ -1732,6 +1849,21 @@ def main(argv: list[str] | None = None) -> int:
     p_hrestore.add_argument("--force", action="store_true")
     p_hrestore.add_argument("--history-dir", default=None, dest="history_dir")
     p_hrestore.add_argument("--json", action="store_true", dest="as_json")
+
+    p_hprune = history_sub.add_parser("prune", help="按保留数清理旧历史版本（默认 dry-run，--apply 才删）")
+    p_hprune.add_argument("series")
+    p_hprune.add_argument("--keep", required=True, type=int, help="保留最新 N 个版本（N>=1）")
+    p_hprune.add_argument("--apply", action="store_true", help="实际删除旧版本")
+    p_hprune.add_argument("--dry-run", action="store_true", dest="dry_run", help="只报告不删除（缺省行为）")
+    p_hprune.add_argument("--history-dir", default=None, dest="history_dir")
+    p_hprune.add_argument("--json", action="store_true", dest="as_json")
+
+    p_hdiff = history_sub.add_parser("diff", help="比较同一系列的两个历史版本（只读）")
+    p_hdiff.add_argument("series")
+    p_hdiff.add_argument("ts1", help="旧版本时间戳（或唯一片段 / latest）")
+    p_hdiff.add_argument("ts2", help="新版本时间戳（或唯一片段 / latest）")
+    p_hdiff.add_argument("--history-dir", default=None, dest="history_dir")
+    p_hdiff.add_argument("--json", action="store_true", dest="as_json")
 
     args = parser.parse_args(argv)
 
@@ -2077,6 +2209,41 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"[dry-run] 将恢复 {report['series']}@{report['snap']} → {report['out']}{extra}")
                 else:
                     print(f"已恢复：{report['out']}（来自 {report['snap']}）")
+                return 0
+            if args.history_cmd == "prune":
+                if args.apply and args.dry_run:
+                    raise FdeMemoryError("--apply 与 --dry-run 只能选一个")
+                report = history_prune(
+                    args.series, args.keep, history_dir=args.history_dir, apply=bool(args.apply)
+                )
+                if args.as_json:
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
+                elif report["apply"]:
+                    print(
+                        f"已清理历史版本：{report['series']}（保留最新 {report['kept_count']} 个，"
+                        f"实际删除 {report['deleted_count']} 个，释放 {report['freed_bytes']} 字节）"
+                    )
+                    if report["kept"]:
+                        print("  保留：" + ", ".join(report["kept"]))
+                    if report["deleted"]:
+                        print("  已删除：" + ", ".join(report["deleted"]))
+                else:
+                    print(
+                        f"[dry-run] 将清理历史版本：{report['series']}（共 {report['total']} 个，"
+                        f"保留最新 {report['kept_count']} 个，将删除 {len(report['deleted'])} 个；"
+                        f"加 --apply 才实际删除）"
+                    )
+                    if report["kept"]:
+                        print("  保留：" + ", ".join(report["kept"]))
+                    if report["deleted"]:
+                        print("  待删：" + ", ".join(report["deleted"]))
+                return 0
+            if args.history_cmd == "diff":
+                report = history_diff(args.series, args.ts1, args.ts2, history_dir=args.history_dir)
+                if args.as_json:
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
+                else:
+                    print(format_diff_markdown(report))
                 return 0
             return 2
         return 2
