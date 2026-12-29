@@ -40,6 +40,7 @@ CLI
 `diff`（T-1435）：只读比较两份快照，输出各列表 added / removed / changed。
 `query`（T-1437）：按关键词跨五个列表大小写不敏感检索（只读）。
 `redact --rules` / `check --summary`（T-1438）：叠加可配置脱敏规则并输出不回显原文的脱敏摘要。
+`history save/list/restore`（T-1468）：快照版本历史落盘与一键恢复（默认 dry-run，--apply 才写）。
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from __future__ import annotations
 import argparse
 import copy
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -1114,6 +1116,184 @@ def _default_snapshot_path() -> Path:
 
 
 # --------------------------------------------------------------------------- #
+# 快照版本历史（T-1468：history save / list / restore）
+# --------------------------------------------------------------------------- #
+HISTORY_DIR_ENV = "HIVE_FDE_MEMORY_HISTORY"
+_HISTORY_NAME_RE = re.compile(r"^(?P<base>\d{8}T\d{6}Z)(?:-(?P<seq>\d+))?\.json$")
+
+
+def default_history_dir() -> Path:
+    """历史目录：`HIVE_FDE_MEMORY_HISTORY` 或 `~/.hive/fde_memory_history`。"""
+    raw = os.environ.get(HISTORY_DIR_ENV, "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".hive" / "fde_memory_history"
+
+
+def _history_series_dir(history_dir, series) -> Path:
+    if not valid_series(series):
+        raise FdeMemoryError(f"组名不合法：{series!r}（应匹配 {SERIES_RE.pattern}）")
+    base = Path(history_dir).expanduser() if history_dir else default_history_dir()
+    return base / series
+
+
+def _sha256_bytes(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _history_at(base_stamp: str) -> str:
+    """`20261229T080000Z` → `2026-12-29T08:00:00Z`（文件名片段解析失败则原样返回）。"""
+    try:
+        parsed = dt.datetime.strptime(base_stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+        return parsed.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return base_stamp
+
+
+def _history_entries(series_dir: Path) -> list:
+    if not series_dir.is_dir():
+        return []
+    rows = []
+    for p in series_dir.iterdir():
+        if not p.is_file():
+            continue
+        m = _HISTORY_NAME_RE.match(p.name)
+        if not m:
+            continue
+        base = m.group("base")
+        seq = int(m.group("seq") or 0)
+        raw = p.read_bytes()
+        rows.append(
+            (
+                (base, seq),
+                {
+                    "snap": p.stem,
+                    "at": _history_at(base),
+                    "bytes": len(raw),
+                    "sha256": _sha256_bytes(raw),
+                    "path": str(p),
+                },
+            )
+        )
+    rows.sort(key=lambda row: row[0])
+    return [row[1] for row in rows]
+
+
+def history_save(file, history_dir=None, now=None) -> dict:
+    """校验快照后按原样字节复制到 `<history-dir>/<series>/<UTC 时间戳>.json`。
+
+    同一秒重名自动追加 `-1` / `-2` … 后缀（O_EXCL 创建，不覆盖既有历史）。
+    """
+    src = Path(file)
+    data = load_snapshot(src)
+    report = check_snapshot(data, path=None, strict=False)
+    if not report["ok"]:
+        raise FdeMemoryError("快照校验失败：" + "；".join(report["errors"]))
+    raw = src.read_bytes()
+    if now is None:
+        ts = dt.datetime.now(dt.timezone.utc)
+    elif isinstance(now, dt.datetime):
+        ts = now if now.tzinfo else now.replace(tzinfo=dt.timezone.utc)
+        ts = ts.astimezone(dt.timezone.utc)
+    elif isinstance(now, str):
+        parsed = dt.datetime.fromisoformat(now.replace("Z", "+00:00"))
+        ts = (parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)).astimezone(dt.timezone.utc)
+    else:
+        raise FdeMemoryError("now 必须是 datetime 或 ISO 时间字符串")
+    base_stamp = ts.strftime("%Y%m%dT%H%M%SZ")
+    series = data["series"]
+    series_dir = _history_series_dir(history_dir, series)
+    series_dir.mkdir(parents=True, exist_ok=True)
+    seq = 0
+    while True:
+        name = f"{base_stamp}.json" if seq == 0 else f"{base_stamp}-{seq}.json"
+        target = series_dir / name
+        try:
+            with open(target, "xb") as fh:
+                fh.write(raw)
+            break
+        except FileExistsError:
+            seq += 1
+    return {
+        "series": series,
+        "path": str(target),
+        "bytes": len(raw),
+        "sha256": _sha256_bytes(raw),
+        "at": _history_at(base_stamp),
+    }
+
+
+def history_list(series, history_dir=None) -> list:
+    """列出某系列历史版本（按时间升序）；无历史/目录不存在返回空列表。"""
+    series_dir = _history_series_dir(history_dir, series)
+    return _history_entries(series_dir)
+
+
+def _resolve_history_snap(series_dir: Path, snap) -> dict:
+    entries = _history_entries(series_dir)
+    if not entries:
+        raise FdeMemoryError(f"没有历史版本：{series_dir}")
+    if snap == "latest":
+        return entries[-1]
+    if not isinstance(snap, str) or not snap.strip():
+        raise FdeMemoryError("snap 不能为空")
+    needle = snap.strip()
+    exact = [e for e in entries if e["snap"] == needle or Path(e["path"]).name == needle]
+    if exact:
+        return exact[0]
+    matches = [e for e in entries if needle in e["snap"] or needle in Path(e["path"]).name]
+    if not matches:
+        raise FdeMemoryError(f"找不到历史版本：{needle}（系列目录 {series_dir}）")
+    if len(matches) > 1:
+        names = ", ".join(e["snap"] for e in matches)
+        raise FdeMemoryError(f"历史版本片段不唯一：{needle}（匹配 {names}）")
+    return matches[0]
+
+
+def history_restore(series, snap, out, apply: bool = False, force: bool = False,
+                    history_dir=None) -> dict:
+    """从历史版本恢复快照；默认 dry-run，`apply=True` 才写 `--out`。
+
+    `--out` 已存在且内容相同 → `unchanged` exit 0；内容不同需 `force=True` 才覆盖。
+    """
+    series_dir = _history_series_dir(history_dir, series)
+    entry = _resolve_history_snap(series_dir, snap)
+    raw = Path(entry["path"]).read_bytes()
+    out_path = Path(out)
+    exists = out_path.exists()
+    same = exists and out_path.read_bytes() == raw
+    different = exists and not same
+    digest = _sha256_bytes(raw)
+    report = {
+        "series": series,
+        "snap": entry["snap"],
+        "source": entry["path"],
+        "out": str(out_path),
+        "bytes": len(raw),
+        "sha256": digest,
+        "apply": bool(apply),
+        "force": bool(force),
+        "exists": exists,
+        "same": same,
+        "needs_force": different and not force,
+    }
+    if same:
+        report["action"] = "unchanged"
+        return report
+    if not apply:
+        report["action"] = "dry_run"
+        return report
+    if different and not force:
+        raise FdeMemoryError(f"目标已存在且内容不同：{out_path}（要覆盖请加 --force）")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_name(out_path.name + f".tmp.{os.getpid()}")
+    tmp.write_bytes(raw)
+    os.replace(tmp, out_path)
+    report["action"] = "restored"
+    return report
+
+
+# --------------------------------------------------------------------------- #
 # 导出
 # --------------------------------------------------------------------------- #
 def export_json(data: dict) -> str:
@@ -1290,6 +1470,29 @@ def main(argv: list[str] | None = None) -> int:
     p_red.add_argument("--rules", default=None, help="自定义脱敏规则文件（fde.memory.redact-rules/v1）")
     p_red.add_argument("--json", action="store_true", dest="as_json", help="只输出脱敏命中统计 JSON")
     p_red.add_argument("--force", action="store_true", help="副本已存在时覆盖")
+
+    p_history = sub.add_parser("history", help="快照版本历史：save / list / restore")
+    history_sub = p_history.add_subparsers(dest="history_cmd", required=True)
+
+    p_hsave = history_sub.add_parser("save", help="校验后把快照存入历史目录")
+    p_hsave.add_argument("file")
+    p_hsave.add_argument("--history-dir", default=None, dest="history_dir",
+                         help="历史目录（缺省 HIVE_FDE_MEMORY_HISTORY 或 ~/.hive/fde_memory_history）")
+    p_hsave.add_argument("--json", action="store_true", dest="as_json")
+
+    p_hlist = history_sub.add_parser("list", help="列出某系列历史版本（按时间升序）")
+    p_hlist.add_argument("series")
+    p_hlist.add_argument("--history-dir", default=None, dest="history_dir")
+    p_hlist.add_argument("--json", action="store_true", dest="as_json")
+
+    p_hrestore = history_sub.add_parser("restore", help="从历史版本恢复（默认 dry-run，--apply 才写）")
+    p_hrestore.add_argument("series")
+    p_hrestore.add_argument("snap")
+    p_hrestore.add_argument("--out", required=True)
+    p_hrestore.add_argument("--apply", action="store_true")
+    p_hrestore.add_argument("--force", action="store_true")
+    p_hrestore.add_argument("--history-dir", default=None, dest="history_dir")
+    p_hrestore.add_argument("--json", action="store_true", dest="as_json")
 
     args = parser.parse_args(argv)
 
@@ -1502,6 +1705,52 @@ def main(argv: list[str] | None = None) -> int:
                 for rule_name, count in summary["rules_hit"].items():
                     print(f"  - 规则 {rule_name}：{count}")
             return 0
+        if args.cmd == "history":
+            if args.history_cmd == "save":
+                report = history_save(args.file, history_dir=args.history_dir)
+                if args.as_json:
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
+                else:
+                    print(
+                        f"已保存历史版本：{report['path']}"
+                        f"（{report['bytes']} 字节，sha256={report['sha256']}，at={report['at']}）"
+                    )
+                return 0
+            if args.history_cmd == "list":
+                entries = history_list(args.series, history_dir=args.history_dir)
+                if args.as_json:
+                    print(json.dumps(entries, ensure_ascii=False, indent=2))
+                elif not entries:
+                    print("无历史版本")
+                else:
+                    for item in entries:
+                        print(
+                            f"{item['snap']}  {item['at']}  {item['bytes']}B"
+                            f"  sha256={item['sha256']}  {item['path']}"
+                        )
+                return 0
+            if args.history_cmd == "restore":
+                report = history_restore(
+                    args.series,
+                    args.snap,
+                    args.out,
+                    apply=args.apply,
+                    force=args.force,
+                    history_dir=args.history_dir,
+                )
+                if args.as_json:
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
+                elif report["action"] == "unchanged":
+                    print(f"未变更：{report['out']}（内容一致）")
+                elif report["action"] == "dry_run":
+                    extra = "；目标已存在且内容不同，需 --force" if report["needs_force"] else (
+                        "；目标已存在（内容不同，将覆盖）" if report["exists"] and not report["same"] else ""
+                    )
+                    print(f"[dry-run] 将恢复 {report['series']}@{report['snap']} → {report['out']}{extra}")
+                else:
+                    print(f"已恢复：{report['out']}（来自 {report['snap']}）")
+                return 0
+            return 2
         return 2
     except FdeMemoryError as exc:
         print(f"拒绝：{exc}", file=sys.stderr)
