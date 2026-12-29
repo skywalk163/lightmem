@@ -41,6 +41,8 @@ CLI
 `query`（T-1437）：按关键词跨五个列表大小写不敏感检索（只读）。
 `redact --rules` / `check --summary`（T-1438）：叠加可配置脱敏规则并输出不回显原文的脱敏摘要。
 `rules list` / `redact --builtin`（T-1471）：内置规则库（显式启用，不改变默认脱敏行为）。
+`publish <file> --to <dir>`（T-1469）：校验后原子发布到业务视图目录 `<dir>/<series>.memory.json`。
+`history save/list/restore`（T-1468）：快照版本历史落盘与一键恢复（默认 dry-run，--apply 才写）。
 """
 
 from __future__ import annotations
@@ -48,6 +50,7 @@ from __future__ import annotations
 import argparse
 import copy
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -1008,11 +1011,45 @@ def _merge_key(field: str, item):
     return str(item).strip()
 
 
-def merge_snapshot(existing: dict, draft: dict, now=None) -> tuple:
-    """把 draft 增量合并进 existing：已有条目一律保留且不覆盖，只追加不重复的新条目。
+MERGE_STRATEGIES = ("keep-existing", "prefer-draft", "report-only")
 
-    返回 `(merged, added, skipped)`；不修改入参。
+
+def _merge_key_display(field: str, item) -> str:
+    """报告里可比较的字符串键（glossary 取 term、stakeholders 用 name/role 等）。"""
+    if field == "glossary" and isinstance(item, dict):
+        return str(item.get("term", "")).strip()
+    if field == "stakeholders" and isinstance(item, dict):
+        return f"{str(item.get('name', '')).strip()}/{str(item.get('role', '')).strip()}"
+    if field == "history" and isinstance(item, dict):
+        return f"{str(item.get('date', '')).strip()}/{str(item.get('summary', '')).strip()}"
+    return str(item).strip()
+
+
+def _merge_content_same(field: str, existing_item, draft_item) -> bool:
+    """同一自然键下内容是否相同（glossary 比 meaning，其余比整体/文本）。"""
+    if field == "glossary" and isinstance(existing_item, dict) and isinstance(draft_item, dict):
+        return str(existing_item.get("meaning", "")).strip() == str(draft_item.get("meaning", "")).strip()
+    if field == "stakeholders" and isinstance(existing_item, dict) and isinstance(draft_item, dict):
+        return str(existing_item.get("role", "")).strip() == str(draft_item.get("role", "")).strip()
+    if field == "history" and isinstance(existing_item, dict) and isinstance(draft_item, dict):
+        return str(existing_item.get("summary", "")).strip() == str(draft_item.get("summary", "")).strip()
+    return str(existing_item).strip() == str(draft_item).strip()
+
+
+def merge_snapshot_with_strategy(existing: dict, draft: dict, strategy: str = "keep-existing",
+                                 now=None) -> tuple:
+    """按策略把 draft 合并进 existing，返回 `(merged, summary)`；不修改入参。
+
+    strategy:
+      * keep-existing：已有条目保留，只追加新条目（旧 --merge 行为）；
+      * prefer-draft：同键内容不同 → 草稿替换（计入 overwritten），同键同内容跳过，新键追加；
+      * report-only：不产出待写合并结果，只统计 conflicts（同键内容不同）与 added。
+    summary 含 `added / skipped / overwritten / conflicts / strategy`。
     """
+    if strategy not in MERGE_STRATEGIES:
+        raise FdeMemoryError(
+            f"未知合并策略：{strategy!r}（可选：{'|'.join(MERGE_STRATEGIES)}）"
+        )
     _check_snapshot_shape(existing)
     _check_snapshot_shape(draft)
     if existing.get("series") != draft.get("series"):
@@ -1022,18 +1059,57 @@ def merge_snapshot(existing: dict, draft: dict, now=None) -> tuple:
     merged = copy.deepcopy(existing)
     added = {field: 0 for field in DIFF_FIELDS}
     skipped = 0
+    overwritten = 0
+    conflicts: list = []
     for field in DIFF_FIELDS:
-        seen = {_merge_key(field, item) for item in merged.get(field, [])}
+        existing_items = merged.get(field, [])
+        index_by_key: dict = {}
+        for index, item in enumerate(existing_items):
+            index_by_key.setdefault(_merge_key(field, item), index)
         for item in draft.get(field, []):
             key = _merge_key(field, item)
-            if key in seen:
-                skipped += 1
+            if key in index_by_key:
+                old_item = merged[field][index_by_key[key]]
+                same = _merge_content_same(field, old_item, item)
+                if strategy == "keep-existing":
+                    skipped += 1
+                    if not same:
+                        conflicts.append({"field": field, "key": _merge_key_display(field, item)})
+                elif strategy == "prefer-draft":
+                    if same:
+                        skipped += 1
+                    else:
+                        merged[field][index_by_key[key]] = copy.deepcopy(item)
+                        overwritten += 1
+                        conflicts.append({"field": field, "key": _merge_key_display(field, item)})
+                else:  # report-only
+                    if same:
+                        skipped += 1
+                    else:
+                        conflicts.append({"field": field, "key": _merge_key_display(field, item)})
                 continue
-            seen.add(key)
-            merged[field].append(copy.deepcopy(item))
+            index_by_key[key] = len(existing_items)
+            existing_items.append(copy.deepcopy(item))
             added[field] += 1
-    _bump(merged, now)
-    return merged, added, skipped
+    if strategy != "report-only":
+        _bump(merged, now)
+    summary = {
+        "strategy": strategy,
+        "added": added,
+        "skipped": skipped,
+        "overwritten": overwritten,
+        "conflicts": conflicts,
+    }
+    return merged, summary
+
+
+def merge_snapshot(existing: dict, draft: dict, now=None) -> tuple:
+    """把 draft 增量合并进 existing：已有条目一律保留且不覆盖，只追加不重复的新条目。
+
+    返回 `(merged, added, skipped)`；不修改入参（T-1436 兼容入口）。
+    """
+    merged, summary = merge_snapshot_with_strategy(existing, draft, "keep-existing", now=now)
+    return merged, summary["added"], summary["skipped"]
 
 
 # --------------------------------------------------------------------------- #
@@ -1211,6 +1287,236 @@ def _default_snapshot_path() -> Path:
 
 
 # --------------------------------------------------------------------------- #
+# 发布到业务视图目录（T-1469）
+# --------------------------------------------------------------------------- #
+def publish_snapshot(file, to_dir, dry_run: bool = False, force: bool = False) -> dict:
+    """把合法快照原子发布到 `<to_dir>/<series>.memory.json`。
+
+    内容比较口径：**原样字节按 UTF-8 / LF 规范化**（把 CRLF 统一成 LF 后比较与写出）。
+    返回 `{path, action, bytes, sha256}`；action ∈ written / unchanged / dry_run。
+    """
+    src = Path(file)
+    data = load_snapshot(src)
+    if not valid_series(data.get("series")):
+        raise FdeMemoryError(f"series 不合法：{data.get('series')!r}")
+    report = check_snapshot(data, path=None, strict=False)
+    if not report["ok"]:
+        raise FdeMemoryError("快照校验失败：" + "；".join(report["errors"]))
+    dest_dir = Path(to_dir)
+    if not dest_dir.exists():
+        raise FdeMemoryError(f"发布目录不存在：{dest_dir}")
+    if not dest_dir.is_dir():
+        raise FdeMemoryError(f"发布目标不是目录：{dest_dir}")
+    series = data["series"]
+    target = dest_dir / f"{series}{SUFFIX}"
+    content = src.read_bytes().replace(b"\r\n", b"\n")
+    digest = hashlib.sha256(content).hexdigest()
+    out = {
+        "path": str(target),
+        "action": "written",
+        "bytes": len(content),
+        "sha256": digest,
+    }
+    if target.exists():
+        if target.is_dir():
+            raise FdeMemoryError(f"发布目标已存在且是目录：{target}")
+        if target.read_bytes() == content:
+            out["action"] = "unchanged"
+            return out
+        if not force:
+            raise FdeMemoryError(f"目标已存在且内容不同：{target}（要覆盖请加 --force）")
+    if dry_run:
+        out["action"] = "dry_run"
+        return out
+    tmp = target.with_name(target.name + f".tmp.{os.getpid()}")
+    try:
+        tmp.write_bytes(content)
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return out
+# 快照版本历史（T-1468：history save / list / restore）
+# --------------------------------------------------------------------------- #
+HISTORY_DIR_ENV = "HIVE_FDE_MEMORY_HISTORY"
+_HISTORY_NAME_RE = re.compile(r"^(?P<base>\d{8}T\d{6}Z)(?:-(?P<seq>\d+))?\.json$")
+
+
+def default_history_dir() -> Path:
+    """历史目录：`HIVE_FDE_MEMORY_HISTORY` 或 `~/.hive/fde_memory_history`。"""
+    raw = os.environ.get(HISTORY_DIR_ENV, "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".hive" / "fde_memory_history"
+
+
+def _history_series_dir(history_dir, series) -> Path:
+    if not valid_series(series):
+        raise FdeMemoryError(f"组名不合法：{series!r}（应匹配 {SERIES_RE.pattern}）")
+    base = Path(history_dir).expanduser() if history_dir else default_history_dir()
+    return base / series
+
+
+def _sha256_bytes(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _history_at(base_stamp: str) -> str:
+    """`20261229T080000Z` → `2026-12-29T08:00:00Z`（文件名片段解析失败则原样返回）。"""
+    try:
+        parsed = dt.datetime.strptime(base_stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+        return parsed.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return base_stamp
+
+
+def _history_entries(series_dir: Path) -> list:
+    if not series_dir.is_dir():
+        return []
+    rows = []
+    for p in series_dir.iterdir():
+        if not p.is_file():
+            continue
+        m = _HISTORY_NAME_RE.match(p.name)
+        if not m:
+            continue
+        base = m.group("base")
+        seq = int(m.group("seq") or 0)
+        raw = p.read_bytes()
+        rows.append(
+            (
+                (base, seq),
+                {
+                    "snap": p.stem,
+                    "at": _history_at(base),
+                    "bytes": len(raw),
+                    "sha256": _sha256_bytes(raw),
+                    "path": str(p),
+                },
+            )
+        )
+    rows.sort(key=lambda row: row[0])
+    return [row[1] for row in rows]
+
+
+def history_save(file, history_dir=None, now=None) -> dict:
+    """校验快照后按原样字节复制到 `<history-dir>/<series>/<UTC 时间戳>.json`。
+
+    同一秒重名自动追加 `-1` / `-2` … 后缀（O_EXCL 创建，不覆盖既有历史）。
+    """
+    src = Path(file)
+    data = load_snapshot(src)
+    report = check_snapshot(data, path=None, strict=False)
+    if not report["ok"]:
+        raise FdeMemoryError("快照校验失败：" + "；".join(report["errors"]))
+    raw = src.read_bytes()
+    if now is None:
+        ts = dt.datetime.now(dt.timezone.utc)
+    elif isinstance(now, dt.datetime):
+        ts = now if now.tzinfo else now.replace(tzinfo=dt.timezone.utc)
+        ts = ts.astimezone(dt.timezone.utc)
+    elif isinstance(now, str):
+        parsed = dt.datetime.fromisoformat(now.replace("Z", "+00:00"))
+        ts = (parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)).astimezone(dt.timezone.utc)
+    else:
+        raise FdeMemoryError("now 必须是 datetime 或 ISO 时间字符串")
+    base_stamp = ts.strftime("%Y%m%dT%H%M%SZ")
+    series = data["series"]
+    series_dir = _history_series_dir(history_dir, series)
+    series_dir.mkdir(parents=True, exist_ok=True)
+    seq = 0
+    while True:
+        name = f"{base_stamp}.json" if seq == 0 else f"{base_stamp}-{seq}.json"
+        target = series_dir / name
+        try:
+            with open(target, "xb") as fh:
+                fh.write(raw)
+            break
+        except FileExistsError:
+            seq += 1
+    return {
+        "series": series,
+        "path": str(target),
+        "bytes": len(raw),
+        "sha256": _sha256_bytes(raw),
+        "at": _history_at(base_stamp),
+    }
+
+
+def history_list(series, history_dir=None) -> list:
+    """列出某系列历史版本（按时间升序）；无历史/目录不存在返回空列表。"""
+    series_dir = _history_series_dir(history_dir, series)
+    return _history_entries(series_dir)
+
+
+def _resolve_history_snap(series_dir: Path, snap) -> dict:
+    entries = _history_entries(series_dir)
+    if not entries:
+        raise FdeMemoryError(f"没有历史版本：{series_dir}")
+    if snap == "latest":
+        return entries[-1]
+    if not isinstance(snap, str) or not snap.strip():
+        raise FdeMemoryError("snap 不能为空")
+    needle = snap.strip()
+    exact = [e for e in entries if e["snap"] == needle or Path(e["path"]).name == needle]
+    if exact:
+        return exact[0]
+    matches = [e for e in entries if needle in e["snap"] or needle in Path(e["path"]).name]
+    if not matches:
+        raise FdeMemoryError(f"找不到历史版本：{needle}（系列目录 {series_dir}）")
+    if len(matches) > 1:
+        names = ", ".join(e["snap"] for e in matches)
+        raise FdeMemoryError(f"历史版本片段不唯一：{needle}（匹配 {names}）")
+    return matches[0]
+
+
+def history_restore(series, snap, out, apply: bool = False, force: bool = False,
+                    history_dir=None) -> dict:
+    """从历史版本恢复快照；默认 dry-run，`apply=True` 才写 `--out`。
+
+    `--out` 已存在且内容相同 → `unchanged` exit 0；内容不同需 `force=True` 才覆盖。
+    """
+    series_dir = _history_series_dir(history_dir, series)
+    entry = _resolve_history_snap(series_dir, snap)
+    raw = Path(entry["path"]).read_bytes()
+    out_path = Path(out)
+    exists = out_path.exists()
+    same = exists and out_path.read_bytes() == raw
+    different = exists and not same
+    digest = _sha256_bytes(raw)
+    report = {
+        "series": series,
+        "snap": entry["snap"],
+        "source": entry["path"],
+        "out": str(out_path),
+        "bytes": len(raw),
+        "sha256": digest,
+        "apply": bool(apply),
+        "force": bool(force),
+        "exists": exists,
+        "same": same,
+        "needs_force": different and not force,
+    }
+    if same:
+        report["action"] = "unchanged"
+        return report
+    if not apply:
+        report["action"] = "dry_run"
+        return report
+    if different and not force:
+        raise FdeMemoryError(f"目标已存在且内容不同：{out_path}（要覆盖请加 --force）")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_name(out_path.name + f".tmp.{os.getpid()}")
+    tmp.write_bytes(raw)
+    os.replace(tmp, out_path)
+    report["action"] = "restored"
+    return report
+
+
+# --------------------------------------------------------------------------- #
 # 导出
 # --------------------------------------------------------------------------- #
 def export_json(data: dict) -> str:
@@ -1369,6 +1675,8 @@ def main(argv: list[str] | None = None) -> int:
     p_from.add_argument("--force", action="store_true", help="目标已存在时覆盖")
     p_from.add_argument("--dry-run", action="store_true", dest="dry_run", help="只打印草稿，不写文件")
     p_from.add_argument("--merge", action="store_true", help="增量合并到已有快照（保留手工条目）")
+    p_from.add_argument("--strategy", default=None,
+                        help="merge 策略：keep-existing|prefer-draft|report-only（缺省 keep-existing）")
     p_from.add_argument("--into", default=None, help="merge 模式目标文件（缺省 discovery/<组>.memory.json）")
     p_from.add_argument("--hive-dir", default=None, dest="hive_dir", help="协调仓目录（按组名解析 discovery/<组>.md）")
     p_from.add_argument("--json", action="store_true", dest="as_json", help="merge 模式输出 JSON 报告")
@@ -1396,10 +1704,45 @@ def main(argv: list[str] | None = None) -> int:
     rules_sub = p_rules.add_subparsers(dest="rules_cmd", required=True)
     p_rules_list = rules_sub.add_parser("list", help="列出内置脱敏规则")
     p_rules_list.add_argument("--json", action="store_true", dest="as_json")
+    p_pub = sub.add_parser("publish", help="把快照原子发布到业务视图目录 <dir>/<series>.memory.json")
+    p_pub.add_argument("file")
+    p_pub.add_argument("--to", required=True, dest="to_dir", help="业务视图目录（必须已存在且是目录）")
+    p_pub.add_argument("--dry-run", action="store_true", dest="dry_run", help="只报告不写目标")
+    p_pub.add_argument("--force", action="store_true", help="目标已存在且内容不同时覆盖")
+    p_pub.add_argument("--json", action="store_true", dest="as_json")
+    p_history = sub.add_parser("history", help="快照版本历史：save / list / restore")
+    history_sub = p_history.add_subparsers(dest="history_cmd", required=True)
+
+    p_hsave = history_sub.add_parser("save", help="校验后把快照存入历史目录")
+    p_hsave.add_argument("file")
+    p_hsave.add_argument("--history-dir", default=None, dest="history_dir",
+                         help="历史目录（缺省 HIVE_FDE_MEMORY_HISTORY 或 ~/.hive/fde_memory_history）")
+    p_hsave.add_argument("--json", action="store_true", dest="as_json")
+
+    p_hlist = history_sub.add_parser("list", help="列出某系列历史版本（按时间升序）")
+    p_hlist.add_argument("series")
+    p_hlist.add_argument("--history-dir", default=None, dest="history_dir")
+    p_hlist.add_argument("--json", action="store_true", dest="as_json")
+
+    p_hrestore = history_sub.add_parser("restore", help="从历史版本恢复（默认 dry-run，--apply 才写）")
+    p_hrestore.add_argument("series")
+    p_hrestore.add_argument("snap")
+    p_hrestore.add_argument("--out", required=True)
+    p_hrestore.add_argument("--apply", action="store_true")
+    p_hrestore.add_argument("--force", action="store_true")
+    p_hrestore.add_argument("--history-dir", default=None, dest="history_dir")
+    p_hrestore.add_argument("--json", action="store_true", dest="as_json")
 
     args = parser.parse_args(argv)
 
     try:
+        if getattr(args, "strategy", None) is not None:
+            if args.strategy not in MERGE_STRATEGIES:
+                raise FdeMemoryError(
+                    f"未知合并策略：{args.strategy!r}（可选：{'|'.join(MERGE_STRATEGIES)}）"
+                )
+            if args.cmd == "from-discovery" and not args.merge:
+                raise FdeMemoryError("--strategy 只能与 --merge 一起使用")
         if args.cmd == "init":
             path = snapshot_path_for(args.out, args.series)
             if path.exists() and not args.force:
@@ -1526,16 +1869,44 @@ def main(argv: list[str] | None = None) -> int:
                     base = load_snapshot(out)
                 else:
                     base = empty_snapshot(draft["series"], now=now)
-                merged, added, skipped = merge_snapshot(base, draft, now=now)
+                explicit_strategy = args.strategy is not None
+                strategy = args.strategy or "keep-existing"
+                merged, summary = merge_snapshot_with_strategy(base, draft, strategy, now=now)
+                added = summary["added"]
+                skipped = summary["skipped"]
+                overwritten = summary["overwritten"]
+                conflicts = summary["conflicts"]
                 report = {
                     "path": str(out),
                     "added": added,
                     "skipped": skipped,
                     "dry_run": bool(args.dry_run),
                 }
-                if args.dry_run:
+                if explicit_strategy:
+                    # 旧 --merge（未显式传 --strategy）保持原有 4 字段，兼容 T-1436 断言；
+                    # 显式传策略时附带策略与冲突/覆盖信息。
+                    report.update({
+                        "strategy": strategy,
+                        "overwritten": overwritten,
+                        "conflicts": conflicts,
+                    })
+                no_write = bool(args.dry_run) or strategy == "report-only"
+                if no_write:
                     if args.as_json:
                         print(json.dumps(report, ensure_ascii=False, indent=2))
+                    elif explicit_strategy or strategy == "report-only":
+                        total = sum(added.values())
+                        tag = "report-only" if strategy == "report-only" else "dry-run"
+                        print(
+                            f"[{tag}] {out}（策略 {strategy}：新增 {total} 条，"
+                            f"覆盖 {overwritten} 条，跳过 {skipped} 条，冲突 {len(conflicts)} 条）"
+                        )
+                        for field in DIFF_FIELDS:
+                            print(f"  - {field}: +{added[field]}")
+                        if conflicts:
+                            print("冲突：")
+                            for item in conflicts:
+                                print(f"  - {item['field']}: {item['key']}")
                     else:
                         print(export_json(merged))
                         print(f"# dry-run：未写入 {out}", file=sys.stderr)
@@ -1543,6 +1914,18 @@ def main(argv: list[str] | None = None) -> int:
                 save_snapshot(out, merged)
                 if args.as_json:
                     print(json.dumps(report, ensure_ascii=False, indent=2))
+                elif explicit_strategy:
+                    total = sum(added.values())
+                    print(
+                        f"已合并：{out}（策略 {strategy}：新增 {total} 条，"
+                        f"覆盖 {overwritten} 条，跳过 {skipped} 条，冲突 {len(conflicts)} 条）"
+                    )
+                    for field in DIFF_FIELDS:
+                        print(f"  - {field}: +{added[field]}")
+                    if conflicts:
+                        print("冲突：")
+                        for item in conflicts:
+                            print(f"  - {item['field']}: {item['key']}")
                 else:
                     total = sum(added.values())
                     print(f"已合并：{out}（新增 {total} 条，跳过重复 {skipped} 条）")
@@ -1630,6 +2013,72 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{item['name']}  —  {item['description']}")
                     print(f"  regex: {item['regex']}")
             return 0
+        if args.cmd == "publish":
+            try:
+                report = publish_snapshot(
+                    args.file,
+                    args.to_dir,
+                    dry_run=bool(args.dry_run),
+                    force=bool(args.force),
+                )
+            except FdeMemoryError as exc:
+                print(f"拒绝：{exc}", file=sys.stderr)
+                return 1
+            if args.as_json:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            elif report["action"] == "unchanged":
+                print(f"未变更（内容一致）：{report['path']}")
+            elif report["action"] == "dry_run":
+                print(f"[dry-run] 将发布：{report['path']}（{report['bytes']} 字节）")
+            else:
+                print(f"已发布：{report['path']}（{report['bytes']} 字节，sha256={report['sha256']}）")
+            return 0
+        if args.cmd == "history":
+            if args.history_cmd == "save":
+                report = history_save(args.file, history_dir=args.history_dir)
+                if args.as_json:
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
+                else:
+                    print(
+                        f"已保存历史版本：{report['path']}"
+                        f"（{report['bytes']} 字节，sha256={report['sha256']}，at={report['at']}）"
+                    )
+                return 0
+            if args.history_cmd == "list":
+                entries = history_list(args.series, history_dir=args.history_dir)
+                if args.as_json:
+                    print(json.dumps(entries, ensure_ascii=False, indent=2))
+                elif not entries:
+                    print("无历史版本")
+                else:
+                    for item in entries:
+                        print(
+                            f"{item['snap']}  {item['at']}  {item['bytes']}B"
+                            f"  sha256={item['sha256']}  {item['path']}"
+                        )
+                return 0
+            if args.history_cmd == "restore":
+                report = history_restore(
+                    args.series,
+                    args.snap,
+                    args.out,
+                    apply=args.apply,
+                    force=args.force,
+                    history_dir=args.history_dir,
+                )
+                if args.as_json:
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
+                elif report["action"] == "unchanged":
+                    print(f"未变更：{report['out']}（内容一致）")
+                elif report["action"] == "dry_run":
+                    extra = "；目标已存在且内容不同，需 --force" if report["needs_force"] else (
+                        "；目标已存在（内容不同，将覆盖）" if report["exists"] and not report["same"] else ""
+                    )
+                    print(f"[dry-run] 将恢复 {report['series']}@{report['snap']} → {report['out']}{extra}")
+                else:
+                    print(f"已恢复：{report['out']}（来自 {report['snap']}）")
+                return 0
+            return 2
         return 2
     except FdeMemoryError as exc:
         print(f"拒绝：{exc}", file=sys.stderr)
