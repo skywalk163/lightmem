@@ -40,6 +40,7 @@ CLI
 `diff`（T-1435）：只读比较两份快照，输出各列表 added / removed / changed。
 `query`（T-1437）：按关键词跨五个列表大小写不敏感检索（只读）。
 `redact --rules` / `check --summary`（T-1438）：叠加可配置脱敏规则并输出不回显原文的脱敏摘要。
+`publish <file> --to <dir>`（T-1469）：校验后原子发布到业务视图目录 `<dir>/<series>.memory.json`。
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from __future__ import annotations
 import argparse
 import copy
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -1114,6 +1116,61 @@ def _default_snapshot_path() -> Path:
 
 
 # --------------------------------------------------------------------------- #
+# 发布到业务视图目录（T-1469）
+# --------------------------------------------------------------------------- #
+def publish_snapshot(file, to_dir, dry_run: bool = False, force: bool = False) -> dict:
+    """把合法快照原子发布到 `<to_dir>/<series>.memory.json`。
+
+    内容比较口径：**原样字节按 UTF-8 / LF 规范化**（把 CRLF 统一成 LF 后比较与写出）。
+    返回 `{path, action, bytes, sha256}`；action ∈ written / unchanged / dry_run。
+    """
+    src = Path(file)
+    data = load_snapshot(src)
+    if not valid_series(data.get("series")):
+        raise FdeMemoryError(f"series 不合法：{data.get('series')!r}")
+    report = check_snapshot(data, path=None, strict=False)
+    if not report["ok"]:
+        raise FdeMemoryError("快照校验失败：" + "；".join(report["errors"]))
+    dest_dir = Path(to_dir)
+    if not dest_dir.exists():
+        raise FdeMemoryError(f"发布目录不存在：{dest_dir}")
+    if not dest_dir.is_dir():
+        raise FdeMemoryError(f"发布目标不是目录：{dest_dir}")
+    series = data["series"]
+    target = dest_dir / f"{series}{SUFFIX}"
+    content = src.read_bytes().replace(b"\r\n", b"\n")
+    digest = hashlib.sha256(content).hexdigest()
+    out = {
+        "path": str(target),
+        "action": "written",
+        "bytes": len(content),
+        "sha256": digest,
+    }
+    if target.exists():
+        if target.is_dir():
+            raise FdeMemoryError(f"发布目标已存在且是目录：{target}")
+        if target.read_bytes() == content:
+            out["action"] = "unchanged"
+            return out
+        if not force:
+            raise FdeMemoryError(f"目标已存在且内容不同：{target}（要覆盖请加 --force）")
+    if dry_run:
+        out["action"] = "dry_run"
+        return out
+    tmp = target.with_name(target.name + f".tmp.{os.getpid()}")
+    try:
+        tmp.write_bytes(content)
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # 导出
 # --------------------------------------------------------------------------- #
 def export_json(data: dict) -> str:
@@ -1290,6 +1347,13 @@ def main(argv: list[str] | None = None) -> int:
     p_red.add_argument("--rules", default=None, help="自定义脱敏规则文件（fde.memory.redact-rules/v1）")
     p_red.add_argument("--json", action="store_true", dest="as_json", help="只输出脱敏命中统计 JSON")
     p_red.add_argument("--force", action="store_true", help="副本已存在时覆盖")
+
+    p_pub = sub.add_parser("publish", help="把快照原子发布到业务视图目录 <dir>/<series>.memory.json")
+    p_pub.add_argument("file")
+    p_pub.add_argument("--to", required=True, dest="to_dir", help="业务视图目录（必须已存在且是目录）")
+    p_pub.add_argument("--dry-run", action="store_true", dest="dry_run", help="只报告不写目标")
+    p_pub.add_argument("--force", action="store_true", help="目标已存在且内容不同时覆盖")
+    p_pub.add_argument("--json", action="store_true", dest="as_json")
 
     args = parser.parse_args(argv)
 
@@ -1501,6 +1565,26 @@ def main(argv: list[str] | None = None) -> int:
             if args.rules:
                 for rule_name, count in summary["rules_hit"].items():
                     print(f"  - 规则 {rule_name}：{count}")
+            return 0
+        if args.cmd == "publish":
+            try:
+                report = publish_snapshot(
+                    args.file,
+                    args.to_dir,
+                    dry_run=bool(args.dry_run),
+                    force=bool(args.force),
+                )
+            except FdeMemoryError as exc:
+                print(f"拒绝：{exc}", file=sys.stderr)
+                return 1
+            if args.as_json:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            elif report["action"] == "unchanged":
+                print(f"未变更（内容一致）：{report['path']}")
+            elif report["action"] == "dry_run":
+                print(f"[dry-run] 将发布：{report['path']}（{report['bytes']} 字节）")
+            else:
+                print(f"已发布：{report['path']}（{report['bytes']} 字节，sha256={report['sha256']}）")
             return 0
         return 2
     except FdeMemoryError as exc:
