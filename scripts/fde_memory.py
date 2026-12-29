@@ -27,16 +27,25 @@ CLI
     python scripts/fde_memory.py export <file> [--md | --json]
     python scripts/fde_memory.py check <file> [--strict] [--json]
     python scripts/fde_memory.py from-discovery <discovery.md> [--out 文件] [--force] [--dry-run]
+    python scripts/fde_memory.py from-discovery <组> --merge [--into 文件] [--hive-dir 目录] [--dry-run] [--json]
     python scripts/fde_memory.py redact <file> [--out 副本] [--force]
+    python scripts/fde_memory.py diff <a.json> <b.json> [--json]
+    python scripts/fde_memory.py query <关键词> [--file FILE] [--json]
+    python scripts/fde_memory.py redact <file> [--rules 规则.json] [--out 副本] [--json] [--force]
+    python scripts/fde_memory.py check <file> [--strict] [--rules 规则.json] [--summary] [--json]
 
 `from-discovery`（T-1408）：从 `discovery/<组>.md` 抽草稿，**只抽不编**——文档没有的字段留空。
 `redact` / `check --strict`（T-1409）：业务记忆快照会进 hiveteam 业务视图，不许夹带内部路径 /
 内网地址 / 内部机器名 / 密钥；`redact` 出脱敏副本（不改原文件），`check --strict` 命中即 ERROR。
+`diff`（T-1435）：只读比较两份快照，输出各列表 added / removed / changed。
+`query`（T-1437）：按关键词跨五个列表大小写不敏感检索（只读）。
+`redact --rules` / `check --summary`（T-1438）：叠加可配置脱敏规则并输出不回显原文的脱敏摘要。
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import json
 import os
@@ -45,6 +54,11 @@ import sys
 from pathlib import Path
 
 SCHEMA = "fde.memory/v1"
+DIFF_SCHEMA = "fde.memory.diff/v1"
+QUERY_SCHEMA = "fde.memory.query/v1"
+RULES_SCHEMA = "fde.memory.redact-rules/v1"
+SUMMARY_SCHEMA = "fde.memory.redact-summary/v1"
+DIFF_FIELDS = ("glossary", "stakeholders", "compliance_redlines", "data_quirks", "history")
 SERIES_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SUFFIX = ".memory.json"
@@ -314,8 +328,8 @@ def find_leaks(data, path: str = "") -> list:
     return leaks
 
 
-def redact_text(text) -> str:
-    """把泄漏形状替换成 `[已脱敏]`（机器名也一并打码）。"""
+def redact_text(text, extra_rules=None) -> str:
+    """把泄漏形状替换成 `[已脱敏]`（机器名与自定义规则也一并打码）。"""
     if not isinstance(text, str):
         return text
     out = text
@@ -325,10 +339,12 @@ def redact_text(text) -> str:
         if len(name) < 4:
             continue
         out = _internal_name_re(name).sub(REDACTED, out)
+    for _rule_name, rule_re in extra_rules or ():
+        out = rule_re.sub(REDACTED, out)
     return out
 
 
-def redact_snapshot(data):
+def redact_snapshot(data, extra_rules=None):
     """返回脱敏后的深拷贝（不改入参）；结构与类型保持不变。"""
     if isinstance(data, dict):
         out = {}
@@ -336,13 +352,115 @@ def redact_snapshot(data):
             if isinstance(value, str) and _SECRET_KEY_RE.search(str(key)) and _HEX64_RE.match(value.strip()):
                 out[key] = REDACTED
             else:
-                out[key] = redact_snapshot(value)
+                out[key] = redact_snapshot(value, extra_rules)
         return out
     if isinstance(data, list):
-        return [redact_snapshot(item) for item in data]
+        return [redact_snapshot(item, extra_rules) for item in data]
     if isinstance(data, str):
-        return redact_text(data)
+        return redact_text(data, extra_rules)
     return data
+
+
+# --------------------------------------------------------------------------- #
+# 可配置脱敏规则 + 脱敏摘要（T-1438：摘要不回显任何原文/敏感值）
+# --------------------------------------------------------------------------- #
+def load_redact_rules(path) -> list:
+    """加载 `fde.memory.redact-rules/v1` 规则文件，返回 [(规则名, 编译后正则)]。"""
+    p = Path(path)
+    if not p.is_file():
+        raise FdeMemoryError(f"规则文件不存在：{p}")
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise FdeMemoryError(f"规则文件不是合法 JSON：{p}（{exc}）") from exc
+    if not isinstance(data, dict):
+        raise FdeMemoryError("规则文件顶层必须是 JSON 对象")
+    if data.get("schema") != RULES_SCHEMA:
+        raise FdeMemoryError(f"规则文件 schema 必须是 {RULES_SCHEMA!r}，收到 {data.get('schema')!r}")
+    patterns = data.get("patterns")
+    if not isinstance(patterns, list):
+        raise FdeMemoryError("规则文件 patterns 必须是数组")
+    compiled: list = []
+    for index, item in enumerate(patterns):
+        where = f"patterns[{index}]"
+        if not isinstance(item, dict):
+            raise FdeMemoryError(f"{where} 必须是对象（含 name/regex）")
+        name = item.get("name")
+        regex = item.get("regex")
+        if not isinstance(name, str) or not name.strip():
+            raise FdeMemoryError(f"{where}.name 不能为空")
+        if not isinstance(regex, str) or not regex:
+            raise FdeMemoryError(f"{where}.regex 不能为空")
+        try:
+            compiled_re = re.compile(regex)
+        except re.error as exc:
+            raise FdeMemoryError(f"{where}.regex 无法编译（{name.strip()}）：{exc}") from exc
+        compiled.append((name.strip(), compiled_re))
+    return compiled
+
+
+def _add_match_count(counts: dict, name: str, text: str, pattern) -> None:
+    n = sum(1 for _ in pattern.finditer(text))
+    if n:
+        counts[name] = counts.get(name, 0) + n
+
+
+def redact_summary(data: dict, extra_rules=None) -> dict:
+    """统计快照中各规则命中次数；只返回规则名/计数，绝不回显原文。"""
+    _check_snapshot_shape(data)
+    counts: dict = {}
+
+    def _walk(value, key=None):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                _walk(v, str(k))
+            return
+        if isinstance(value, list):
+            for item in value:
+                _walk(item)
+            return
+        if not isinstance(value, str):
+            return
+        if key is not None and _SECRET_KEY_RE.search(key) and _HEX64_RE.match(value.strip()):
+            counts["凭据/密钥"] = counts.get("凭据/密钥", 0) + 1
+            return
+        for pattern, kind in _LEAK_PATTERNS:
+            _add_match_count(counts, kind, value, pattern)
+        for name in internal_names():
+            if len(name) < 4:
+                continue
+            _add_match_count(counts, "内部机器名", value, _internal_name_re(name))
+        for rule_name, rule_re in extra_rules or ():
+            _add_match_count(counts, rule_name, value, rule_re)
+
+    _walk(data)
+    rules_hit = {name: counts[name] for name in sorted(counts) if counts[name] > 0}
+    return {
+        "schema": SUMMARY_SCHEMA,
+        "redacted_count": sum(rules_hit.values()),
+        "rules_hit": rules_hit,
+    }
+
+
+def _scrub_report(report: dict, data: dict) -> dict:
+    """把校验报告中的泄漏样本替换掉，保证 --summary 输出不回显原文/敏感值。"""
+    samples = sorted(
+        {leak["sample"] for leak in find_leaks(data) if leak.get("sample")},
+        key=len,
+        reverse=True,
+    )
+
+    def _scrub(text: str) -> str:
+        out = text
+        for sample in samples:
+            if sample and sample in out:
+                out = out.replace(sample, "[已隐去]")
+        return out
+
+    scrubbed = dict(report)
+    scrubbed["errors"] = [_scrub(str(e)) for e in report.get("errors", [])]
+    scrubbed["warnings"] = [_scrub(str(w)) for w in report.get("warnings", [])]
+    return scrubbed
 
 
 def default_redact_path(path) -> Path:
@@ -773,6 +891,229 @@ def draft_from_discovery(doc_text, doc_path=None, now=None, today=None) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# 增量合并（T-1436：保留手工条目，只追加不覆盖）
+# --------------------------------------------------------------------------- #
+def _merge_key(field: str, item):
+    """merge 去重自然键：glossary 按 term（忽略大小写）、stakeholders 按 name+role、
+    红线/quirks 按文本、history 按 date+summary。"""
+    if field == "glossary":
+        if isinstance(item, dict):
+            return str(item.get("term", "")).strip().lower()
+        return str(item).strip().lower()
+    if field == "stakeholders":
+        if isinstance(item, dict):
+            return (str(item.get("name", "")).strip(), str(item.get("role", "")).strip())
+        return str(item).strip()
+    if field == "history":
+        if isinstance(item, dict):
+            return (str(item.get("date", "")).strip(), str(item.get("summary", "")).strip())
+        return str(item).strip()
+    return str(item).strip()
+
+
+def merge_snapshot(existing: dict, draft: dict, now=None) -> tuple:
+    """把 draft 增量合并进 existing：已有条目一律保留且不覆盖，只追加不重复的新条目。
+
+    返回 `(merged, added, skipped)`；不修改入参。
+    """
+    _check_snapshot_shape(existing)
+    _check_snapshot_shape(draft)
+    if existing.get("series") != draft.get("series"):
+        raise FdeMemoryError(
+            f"series 不一致：已有快照={existing.get('series')!r}，草稿={draft.get('series')!r}"
+        )
+    merged = copy.deepcopy(existing)
+    added = {field: 0 for field in DIFF_FIELDS}
+    skipped = 0
+    for field in DIFF_FIELDS:
+        seen = {_merge_key(field, item) for item in merged.get(field, [])}
+        for item in draft.get(field, []):
+            key = _merge_key(field, item)
+            if key in seen:
+                skipped += 1
+                continue
+            seen.add(key)
+            merged[field].append(copy.deepcopy(item))
+            added[field] += 1
+    _bump(merged, now)
+    return merged, added, skipped
+
+
+# --------------------------------------------------------------------------- #
+# 快照差异（T-1435：只读）
+# --------------------------------------------------------------------------- #
+def _diff_key(field: str, item):
+    """自然键：glossary 按 term（忽略大小写）、stakeholders 按 name、
+    红线/quirks 按文本、history 按 date+summary。"""
+    if field == "glossary":
+        if isinstance(item, dict):
+            return str(item.get("term", "")).strip().lower()
+        return str(item).strip().lower()
+    if field == "stakeholders":
+        if isinstance(item, dict):
+            return str(item.get("name", "")).strip()
+        return str(item).strip()
+    if field == "history":
+        if isinstance(item, dict):
+            return (str(item.get("date", "")).strip(), str(item.get("summary", "")).strip())
+        return str(item).strip()
+    return str(item).strip() if field in ("compliance_redlines", "data_quirks") else str(item)
+
+
+def _diff_field(field: str, old_items: list, new_items: list) -> dict:
+    added: list = []
+    removed: list = []
+    changed: list = []
+
+    old_map: dict = {}
+    for item in old_items:
+        old_map.setdefault(_diff_key(field, item), item)
+    new_map: dict = {}
+    for item in new_items:
+        new_map.setdefault(_diff_key(field, item), item)
+
+    for key, item in new_map.items():
+        if key not in old_map:
+            added.append(item)
+    for key, item in old_map.items():
+        if key not in new_map:
+            removed.append(item)
+
+    if field in ("glossary", "stakeholders"):
+        value_field = "meaning" if field == "glossary" else "role"
+        key_field = "term" if field == "glossary" else "name"
+        for key, old_item in old_map.items():
+            if key not in new_map:
+                continue
+            new_item = new_map[key]
+            old_val = old_item.get(value_field) if isinstance(old_item, dict) else None
+            new_val = new_item.get(value_field) if isinstance(new_item, dict) else None
+            if old_val != new_val:
+                shown_key = old_item.get(key_field, key) if isinstance(old_item, dict) else key
+                changed.append({"key": str(shown_key), "old": old_val, "new": new_val})
+
+    return {"added": added, "removed": removed, "changed": changed}
+
+
+def diff_snapshots(a: dict, b: dict) -> dict:
+    """纯函数：比较两份快照，返回 `fde.memory.diff/v1` 结构（不改入参）。"""
+    _check_snapshot_shape(a)
+    _check_snapshot_shape(b)
+    out = {"schema": DIFF_SCHEMA, "a": a.get("series"), "b": b.get("series")}
+    for field in DIFF_FIELDS:
+        out[field] = _diff_field(field, a.get(field, []), b.get(field, []))
+    return out
+
+
+_DIFF_LABELS = {
+    "glossary": "业务术语",
+    "stakeholders": "干系人",
+    "compliance_redlines": "合规红线",
+    "data_quirks": "数据 quirks",
+    "history": "阶段历史",
+}
+
+
+def _diff_render_item(field: str, item) -> str:
+    if isinstance(item, dict):
+        if field == "glossary":
+            return f"{item.get('term', '')}：{item.get('meaning', '')}"
+        if field == "stakeholders":
+            return f"{item.get('name', '')}（{item.get('role', '')}）"
+        if field == "history":
+            return f"{item.get('date', '')}：{item.get('summary', '')}"
+        return json.dumps(item, ensure_ascii=False)
+    return str(item)
+
+
+def format_diff_markdown(diff: dict) -> str:
+    """把 diff 结果渲染成 Markdown；完全无差异时只输出「无变化」。"""
+    has_any = any(
+        diff.get(field, {}).get(kind)
+        for field in DIFF_FIELDS
+        for kind in ("added", "removed", "changed")
+    )
+    if not has_any:
+        return "无变化"
+
+    lines = [f"# 业务记忆差异：{diff.get('a', '')} → {diff.get('b', '')}", ""]
+    for field in DIFF_FIELDS:
+        section = diff.get(field, {"added": [], "removed": [], "changed": []})
+        lines.append(f"## {field}（{_DIFF_LABELS[field]}）")
+        lines.append("")
+        if not any(section.get(kind) for kind in ("added", "removed", "changed")):
+            lines.append("（无变化）")
+            lines.append("")
+            continue
+        if section.get("added"):
+            lines.append("### 新增")
+            lines.extend(f"- {_diff_render_item(field, item)}" for item in section["added"])
+            lines.append("")
+        if section.get("removed"):
+            lines.append("### 删除")
+            lines.extend(f"- {_diff_render_item(field, item)}" for item in section["removed"])
+            lines.append("")
+        if section.get("changed"):
+            lines.append("### 修改")
+            for item in section["changed"]:
+                lines.append(f"- {item.get('key', '')}：{item.get('old', '')} → {item.get('new', '')}")
+            lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+# --------------------------------------------------------------------------- #
+# 关键词检索（T-1437：只读）
+# --------------------------------------------------------------------------- #
+def query_snapshot(snapshot: dict, keyword) -> list:
+    """按关键词跨五个列表做大小写不敏感子串匹配。
+
+    返回 [{"field", "index", "text"}]；关键词为空/非字符串抛 FdeMemoryError。
+    """
+    _check_snapshot_shape(snapshot)
+    if not isinstance(keyword, str) or not keyword.strip():
+        raise FdeMemoryError("关键词不能为空")
+    needle = keyword.strip().lower()
+    matches: list = []
+    for field in DIFF_FIELDS:
+        items = snapshot.get(field, [])
+        for index, item in enumerate(items):
+            if field == "glossary" and isinstance(item, dict):
+                term = str(item.get("term", ""))
+                meaning = str(item.get("meaning", ""))
+                haystack = f"{term} {meaning}"
+                text = f"{term}：{meaning}"
+            elif field == "stakeholders" and isinstance(item, dict):
+                name = str(item.get("name", ""))
+                role = str(item.get("role", ""))
+                haystack = f"{name} {role}"
+                text = f"{name}（{role}）"
+            elif field == "history" and isinstance(item, dict):
+                day = str(item.get("date", ""))
+                summary = str(item.get("summary", ""))
+                haystack = f"{day} {summary}"
+                text = f"{day}：{summary}"
+            else:
+                text = str(item)
+                haystack = text
+            if needle in haystack.lower():
+                matches.append({"field": field, "index": index, "text": text})
+    return matches
+
+
+def _default_snapshot_path() -> Path:
+    """query 未给 --file 时：在 ./discovery 下自动找唯一一份 <组>.memory.json。"""
+    d = Path("discovery")
+    if d.is_dir():
+        files = sorted(p for p in d.glob(f"*{SUFFIX}") if p.is_file())
+        if len(files) == 1:
+            return files[0]
+        if len(files) > 1:
+            names = ", ".join(p.name for p in files)
+            raise FdeMemoryError(f"未指定 --file 且 ./discovery 下有多份快照（{names}），请用 --file 指定")
+    raise FdeMemoryError("未指定 --file 且 ./discovery 下没有 <组>.memory.json 快照")
+
+
+# --------------------------------------------------------------------------- #
 # 导出
 # --------------------------------------------------------------------------- #
 def export_json(data: dict) -> str:
@@ -919,6 +1260,8 @@ def main(argv: list[str] | None = None) -> int:
     p_chk = sub.add_parser("check", help="校验快照（--strict 时空项/隐私 WARN 也算失败）")
     p_chk.add_argument("file")
     p_chk.add_argument("--strict", action="store_true")
+    p_chk.add_argument("--rules", default=None, help="自定义脱敏规则文件（fde.memory.redact-rules/v1）")
+    p_chk.add_argument("--summary", action="store_true", help="附带脱敏摘要（不回显原文/敏感值）")
     p_chk.add_argument("--json", action="store_true", dest="as_json")
 
     p_from = sub.add_parser("from-discovery", help="从 discovery/<组>.md 抽草稿（只抽不编）")
@@ -926,10 +1269,26 @@ def main(argv: list[str] | None = None) -> int:
     p_from.add_argument("--out", default=None, help="输出文件（默认为 <文档目录>/<组>.memory.json）")
     p_from.add_argument("--force", action="store_true", help="目标已存在时覆盖")
     p_from.add_argument("--dry-run", action="store_true", dest="dry_run", help="只打印草稿，不写文件")
+    p_from.add_argument("--merge", action="store_true", help="增量合并到已有快照（保留手工条目）")
+    p_from.add_argument("--into", default=None, help="merge 模式目标文件（缺省 discovery/<组>.memory.json）")
+    p_from.add_argument("--hive-dir", default=None, dest="hive_dir", help="协调仓目录（按组名解析 discovery/<组>.md）")
+    p_from.add_argument("--json", action="store_true", dest="as_json", help="merge 模式输出 JSON 报告")
+
+    p_diff = sub.add_parser("diff", help="比较两份业务记忆快照（只读）")
+    p_diff.add_argument("a")
+    p_diff.add_argument("b")
+    p_diff.add_argument("--json", action="store_true", dest="as_json")
+
+    p_query = sub.add_parser("query", help="按关键词检索业务记忆（只读，空态 exit 0）")
+    p_query.add_argument("keyword")
+    p_query.add_argument("--file", default=None, dest="file", help="快照文件（缺省取 ./discovery 下唯一 <组>.memory.json）")
+    p_query.add_argument("--json", action="store_true", dest="as_json")
 
     p_red = sub.add_parser("redact", help="输出脱敏副本（命中替换 [已脱敏]，默认不改原文件）")
     p_red.add_argument("file")
     p_red.add_argument("--out", default=None, help="副本路径（默认 <组>.redacted.json）")
+    p_red.add_argument("--rules", default=None, help="自定义脱敏规则文件（fde.memory.redact-rules/v1）")
+    p_red.add_argument("--json", action="store_true", dest="as_json", help="只输出脱敏命中统计 JSON")
     p_red.add_argument("--force", action="store_true", help="副本已存在时覆盖")
 
     args = parser.parse_args(argv)
@@ -986,19 +1345,95 @@ def main(argv: list[str] | None = None) -> int:
                 print(export_text(data))
             return 0
         if args.cmd == "check":
+            extra_rules = load_redact_rules(args.rules) if args.rules else []
             path = Path(args.file)
             try:
                 data = load_snapshot(path)
             except FdeMemoryError as exc:
                 report = {"ok": False, "strict": bool(args.strict), "path": str(path),
                           "errors": [str(exc)], "warnings": []}
+                if args.summary:
+                    summary = {"schema": SUMMARY_SCHEMA, "redacted_count": 0, "rules_hit": {}}
+                    if args.as_json:
+                        print(json.dumps({**report, "summary": summary}, ensure_ascii=False, indent=2))
+                    else:
+                        _print_report(report, False)
+                        print("脱敏摘要：" + json.dumps(summary, ensure_ascii=False))
+                    return 1
                 _print_report(report, args.as_json)
                 return 1
             report = check_snapshot(data, path=path, strict=args.strict)
             report["path"] = str(path)
+            if args.summary:
+                summary = redact_summary(data, extra_rules)
+                report = _scrub_report(report, data)
+                if args.as_json:
+                    print(json.dumps({**report, "summary": summary}, ensure_ascii=False, indent=2))
+                else:
+                    _print_report(report, False)
+                    print("脱敏摘要：" + json.dumps(summary, ensure_ascii=False))
+                return 0 if report["ok"] else 1
             _print_report(report, args.as_json)
             return 0 if report["ok"] else 1
         if args.cmd == "from-discovery":
+            if args.merge:
+                raw = args.discovery
+                raw_path = Path(raw)
+                if raw_path.is_file():
+                    src = raw_path
+                elif raw.endswith(".md") or "/" in raw or "\\" in raw:
+                    src = raw_path
+                else:
+                    base_dir = Path(args.hive_dir) if args.hive_dir else Path(".")
+                    candidates = [
+                        base_dir / "discovery" / f"{raw}.md",
+                        base_dir / f"{raw}.md",
+                    ]
+                    src = next((c for c in candidates if c.is_file()), candidates[0])
+                if not src.is_file():
+                    raise FdeMemoryError(f"Discovery 文档不存在：{src}")
+                if args.into and args.out:
+                    raise FdeMemoryError("--into 与 --out 只能选一个")
+                doc_text = src.read_text(encoding="utf-8")
+                parsed = parse_discovery_doc(doc_text)
+                if not parsed["fields"]:
+                    raise FdeMemoryError(f"Discovery 文档缺少字段：{src}")
+                now = _now_iso()
+                draft = draft_from_discovery(doc_text, doc_path=src, now=now)
+                if args.into:
+                    out = Path(args.into)
+                elif args.out:
+                    out = Path(args.out)
+                else:
+                    out = src.with_name(f"{draft['series']}{SUFFIX}")
+                if out.exists():
+                    base = load_snapshot(out)
+                else:
+                    base = empty_snapshot(draft["series"], now=now)
+                merged, added, skipped = merge_snapshot(base, draft, now=now)
+                report = {
+                    "path": str(out),
+                    "added": added,
+                    "skipped": skipped,
+                    "dry_run": bool(args.dry_run),
+                }
+                if args.dry_run:
+                    if args.as_json:
+                        print(json.dumps(report, ensure_ascii=False, indent=2))
+                    else:
+                        print(export_json(merged))
+                        print(f"# dry-run：未写入 {out}", file=sys.stderr)
+                    return 0
+                save_snapshot(out, merged)
+                if args.as_json:
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
+                else:
+                    total = sum(added.values())
+                    print(f"已合并：{out}（新增 {total} 条，跳过重复 {skipped} 条）")
+                    for field in DIFF_FIELDS:
+                        print(f"  - {field}: +{added[field]}")
+                return 0
+
             src = Path(args.discovery)
             if not src.is_file():
                 raise FdeMemoryError(f"Discovery 文档不存在：{src}")
@@ -1014,7 +1449,36 @@ def main(argv: list[str] | None = None) -> int:
             save_snapshot(out, draft)
             print(f"已生成草稿：{out}")
             return 0
+        if args.cmd == "diff":
+            pa, pb = Path(args.a), Path(args.b)
+            report = diff_snapshots(load_snapshot(pa), load_snapshot(pb))
+            report["a"] = str(pa)
+            report["b"] = str(pb)
+            if args.as_json:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            else:
+                print(format_diff_markdown(report))
+            return 0
+        if args.cmd == "query":
+            path = Path(args.file) if args.file else _default_snapshot_path()
+            data = load_snapshot(path)
+            matches = query_snapshot(data, args.keyword)
+            report = {
+                "schema": QUERY_SCHEMA,
+                "query": args.keyword.strip(),
+                "matches": matches,
+                "count": len(matches),
+            }
+            if args.as_json:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            elif not matches:
+                print("无匹配")
+            else:
+                for item in matches:
+                    print(f"[{item['field']}#{item['index']}] {item['text']}")
+            return 0
         if args.cmd == "redact":
+            extra_rules = load_redact_rules(args.rules) if args.rules else []
             src = Path(args.file)
             data = load_snapshot(src)
             out = Path(args.out) if args.out else default_redact_path(src)
@@ -1023,10 +1487,20 @@ def main(argv: list[str] | None = None) -> int:
             if out.exists() and not args.force:
                 raise FdeMemoryError(f"脱敏副本已存在：{out}（要覆盖请加 --force）")
             leaks = find_leaks(data)
-            save_snapshot(out, redact_snapshot(data))
-            print(f"已输出脱敏副本：{out}（命中 {len(leaks)} 处）")
+            summary = redact_summary(data, extra_rules) if (args.rules or args.as_json) else None
+            save_snapshot(out, redact_snapshot(data, extra_rules))
+            if args.as_json:
+                print(json.dumps(summary, ensure_ascii=False, indent=2))
+                return 0
+            if args.rules:
+                print(f"已输出脱敏副本：{out}（命中 {summary['redacted_count']} 处）")
+            else:
+                print(f"已输出脱敏副本：{out}（命中 {len(leaks)} 处）")
             for leak in leaks:
                 print(f"  - {leak['path']}：{leak['kind']}")
+            if args.rules:
+                for rule_name, count in summary["rules_hit"].items():
+                    print(f"  - 规则 {rule_name}：{count}")
             return 0
         return 2
     except FdeMemoryError as exc:
