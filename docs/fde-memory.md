@@ -190,3 +190,107 @@ python scripts/fde_memory.py check discovery/fde-v02.memory.json --strict \
 - **不编造**：`from-discovery --merge` 只追加 Discovery 中已出现的内容；不覆盖手工条目，不从散文臆造。
 - **脱敏不回显原文**：`redact --rules --json` 与 `check --summary` 只给规则名和计数；`redact` 只输出脱敏副本、默认不碰原文件。
 - 脱敏规则只打码已知形状与配置规则，**不替代人工复核**；样例/测试一律使用虚构/假数据，不写真实客户敏感信息或密钥。
+
+## 7. v0.4 新增能力（T-1468 ~ T-1471）
+
+v0.4 在不改 `fde.memory/v1` 快照契约、**默认脱敏与既有命令行为不变**的前提下，补充快照版本历史、业务视图发布、合并策略与内置脱敏规则库；全部命令**离线**运行（纯标准库、不联网、不连 LightMem 服务、不向外部发送数据）。
+
+### 7.1 `history save / list / restore`：快照版本历史
+
+- 用途：把合法快照按 UTC 时间戳留存历史版本，改错时可一键恢复到指定版本或最新版本。
+- 示例：
+
+```sh
+python scripts/fde_memory.py history save discovery/fde-v02.memory.json --history-dir /tmp/fde-history --json
+python scripts/fde_memory.py history list fde-v02 --history-dir /tmp/fde-history --json
+python scripts/fde_memory.py history restore fde-v02 latest --out /tmp/fde-v02.memory.json
+python scripts/fde_memory.py history restore fde-v02 latest --out /tmp/fde-v02.memory.json --apply --force
+```
+
+- 历史目录：`--history-dir DIR`，缺省取环境变量 `HIVE_FDE_MEMORY_HISTORY` 或 `~/.hive/fde_memory_history`；目录结构 `<history-dir>/<series>/<UTC 时间戳>.json`（如 `20261229T080000Z.json`），同秒重名自动追加 `-1`、`-2` 后缀，不覆盖既有历史。
+- `history save`：先校验快照（坏 JSON / 结构非法 / 校验失败拒绝并退出非零），按原样字节复制；`--json` 输出：
+
+```json
+{"series": "fde-v02", "path": "…/fde-v02/20261229T080000Z.json", "bytes": 1271, "sha256": "…", "at": "2026-12-29T08:00:00Z"}
+```
+
+- `history list`：按时间升序返回数组，每项 `{"snap","at","bytes","sha256","path"}`；无历史或目录不存在时输出空列表并 exit 0。
+- `history restore <系列> <snap|latest> --out FILE [--apply] [--force]`：默认 dry-run 只打印将恢复到哪、是否覆盖，**不改目标**；`--apply` 才用临时文件 + `os.replace` 原子写出；`--out` 已存在且内容相同视为 `unchanged` exit 0，内容不同需 `--force` 才覆盖；`snap` 支持 `latest`、完整时间戳或唯一文件名片段，找不到/歧义报错非零。
+
+### 7.2 `publish <file> --to <dir>`：原子发布到业务视图目录
+
+- 用途：一条命令把快照发布到业务视图读取的 `<dir>/<series>.memory.json`，避免漏拷或写坏。
+- 示例：
+
+```sh
+python scripts/fde_memory.py publish discovery/fde-v02.memory.json --to /tmp/hiveteam-view --json
+python scripts/fde_memory.py publish discovery/fde-v02.memory.json --to /tmp/hiveteam-view --dry-run
+python scripts/fde_memory.py publish discovery/fde-v02.memory.json --to /tmp/hiveteam-view --force
+```
+
+- 校验：`<file>` 为合法 `fde.memory/v1` 快照（含合法 `series` slug）；`--to` 目录必须已存在且是目录。
+- 内容口径：源字节按 UTF-8 / LF 规范化（CRLF→LF）后比较与写出；目标相同内容 → `action:"unchanged"` 不写；内容不同且无 `--force` → 报错 exit 1 且目标不变；`--force` 才原子覆盖（临时文件 + `os.replace`）。
+- `--dry-run` 只报告 `action:"dry_run"`，不写目标；`--json` 输出 `{"path","action":"written|unchanged|dry_run","bytes","sha256"}`；退出码：成功/unchanged/dry_run=0，冲突/非法=1。
+
+### 7.3 `from-discovery --merge --strategy`：三种合并策略
+
+- 用途：Discovery 文档重抽时按需选择「保留已有」「草稿覆盖冲突键」「只出报告不写文件」。
+- 示例：
+
+```sh
+python scripts/fde_memory.py from-discovery fde-v02 --merge --strategy keep-existing --hive-dir <协调仓> --json
+python scripts/fde_memory.py from-discovery fde-v02 --merge --strategy prefer-draft --hive-dir <协调仓> --json
+python scripts/fde_memory.py from-discovery fde-v02 --merge --strategy report-only --hive-dir <协调仓> --json
+```
+
+- `--strategy {keep-existing,prefer-draft,report-only}`，缺省 `keep-existing`（与旧 `--merge` 行为一致）；不传 `--merge` 时传 `--strategy` 报错非零；坏策略名报错非零。
+  - `keep-existing`：已有条目保留、只追加新键（旧行为）；
+  - `prefer-draft`：同键但内容不同 → 用草稿条目原位替换（计入 `overwritten`），同键同内容跳过，新键追加，不删除 existing 独有条目；`--dry-run` 不写盘；
+  - `report-only`：无论是否带 `--dry-run`/`--force` 都不写任何文件，只报告冲突与新增。
+- `--json`：未显式传 `--strategy` 时保持旧字段 `{path, added, skipped, dry_run}`（向后兼容）；显式传 `--strategy` 时增加 `strategy`、`overwritten`、`conflicts`（数组，元素 `{"field","key"}`）。文本模式打印各计数与冲突摘要。
+
+### 7.4 `rules list`：内置脱敏规则库
+
+- 内置规则函数 `builtin_redact_patterns()` 提供 6 条规则：`phone_cn`（中国大陆手机号）、`email`、`id_card_cn`（18 位身份证号）、`bank_card`（16–19 位银行卡号）、`private_ip`（内网 IP）、`url_token`（URL 查询串中 `token=`/`key=` 后的值）；每条含 `name`、`description`、`regex`（可编译）。
+- 示例与输出 schema（`--json`）：
+
+```sh
+python scripts/fde_memory.py rules list --json
+```
+
+```json
+{
+  "schema": "fde.memory.rules/v1",
+  "rules": [
+    {"name": "phone_cn", "description": "中国大陆手机号（11 位）", "regex": "…"},
+    {"name": "email", "description": "电子邮箱地址", "regex": "…"},
+    {"name": "id_card_cn", "description": "中国大陆 18 位身份证号", "regex": "…"},
+    {"name": "bank_card", "description": "16–19 位银行卡号", "regex": "…"},
+    {"name": "private_ip", "description": "内网 IP", "regex": "…"},
+    {"name": "url_token", "description": "URL 查询串 token=/key= 后的值", "regex": "…"}
+  ]
+}
+```
+
+### 7.5 `redact --builtin`：显式启用内置规则
+
+- 用途：按名称显式启用内置脱敏规则，可与 `--rules` 自定义规则叠加；**不传 `--builtin` 时默认脱敏行为与 v0.3 完全一致**（默认规则集不变）。
+- 示例：
+
+```sh
+python scripts/fde_memory.py redact discovery/fde-v02.memory.json \
+  --builtin phone_cn,email --out /tmp/fde-v02.redacted.json --json
+python scripts/fde_memory.py redact discovery/fde-v02.memory.json \
+  --builtin phone_cn --rules examples/fde-memory/redact-rules.builtin-sample.json \
+  --out /tmp/fde-v02.redacted.json --json
+```
+
+- 规则名以逗号分隔（可叠加 `--rules`）；未知规则名报错非零且不写副本；命中统一替换为 `[已脱敏]`；`--json` 输出 `fde.memory.redact-summary/v1`（`rules_hit` 按规则名计数，不含原文/敏感值）。
+- `check <file> --builtin ...` 同样支持叠加：非 strict 命中记 WARN、strict 记 ERROR；配合 `--summary` 时摘要回显计数、报告样本被隐去。
+
+### 7.6 v0.4 样例与边界
+
+- 样例：`examples/fde-memory/internal-light.v04.memory.json`（合法 `fde.memory/v1`，可与 v03 样例 diff）与 `examples/fde-memory/redact-rules.builtin-sample.json`（内置规则同名自定义规则样例；全部为虚构/假数据）。
+- **默认行为不变**：`history` / `publish` / `rules` 为新增子命令；`from-discovery` 不传 `--strategy`、`redact` 不传 `--builtin` 时输出与旧版一致。
+- **离线、不外发**：所有命令只读写本地文件；历史目录默认在 `~/.hive/fde_memory_history`，不写入仓库默认路径，不联网、不写 LightMem 服务、不向外部发送数据。
+- **不写真实敏感数据**：测试和样例一律使用虚构假号/假邮箱；内置规则只打码已知形状，不替代人工复核。
