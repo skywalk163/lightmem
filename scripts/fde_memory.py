@@ -40,6 +40,7 @@ CLI
 `diff`（T-1435）：只读比较两份快照，输出各列表 added / removed / changed。
 `query`（T-1437）：按关键词跨五个列表大小写不敏感检索（只读）。
 `redact --rules` / `check --summary`（T-1438）：叠加可配置脱敏规则并输出不回显原文的脱敏摘要。
+`rules list` / `redact --builtin`（T-1471）：内置规则库（显式启用，不改变默认脱敏行为）。
 """
 
 from __future__ import annotations
@@ -58,6 +59,7 @@ DIFF_SCHEMA = "fde.memory.diff/v1"
 QUERY_SCHEMA = "fde.memory.query/v1"
 RULES_SCHEMA = "fde.memory.redact-rules/v1"
 SUMMARY_SCHEMA = "fde.memory.redact-summary/v1"
+BUILTIN_RULES_SCHEMA = "fde.memory.rules/v1"
 DIFF_FIELDS = ("glossary", "stakeholders", "compliance_redlines", "data_quirks", "history")
 SERIES_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -399,6 +401,98 @@ def load_redact_rules(path) -> list:
     return compiled
 
 
+# --------------------------------------------------------------------------- #
+# 内置脱敏规则库（T-1471：显式启用，不改变默认脱敏行为）
+# --------------------------------------------------------------------------- #
+_BUILTIN_REDACT_RULES = (
+    {
+        "name": "phone_cn",
+        "description": "中国大陆手机号（11 位）",
+        "regex": r"(?<!\d)1[3-9]\d{9}(?!\d)",
+    },
+    {
+        "name": "email",
+        "description": "电子邮箱地址",
+        "regex": r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+    },
+    {
+        "name": "id_card_cn",
+        "description": "中国大陆 18 位身份证号",
+        "regex": r"(?<![0-9A-Za-z])[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![0-9A-Za-z])",
+    },
+    {
+        "name": "bank_card",
+        "description": "16–19 位银行卡号（允许按 4 位分组空格/连字符）",
+        "regex": r"(?<!\d)(?:\d{4}[ -]?){3}\d{4}(?:[ -]?\d{1,3})?(?!\d)",
+    },
+    {
+        "name": "private_ip",
+        "description": "内网 IP（10./172.16-31./192.168.）",
+        "regex": r"(?<![\d.])(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?![\d.])",
+    },
+    {
+        "name": "url_token",
+        "description": "URL 查询串中 token= / key= / access_token= 后的值",
+        "regex": r"(?i)(?:(?<=[?&]token=)[^&#\s\"']+|(?<=[?&]key=)[^&#\s\"']+|(?<=[?&]access_token=)[^&#\s\"']+)",
+    },
+)
+
+
+def builtin_redact_patterns() -> list:
+    """返回内置脱敏规则列表：每条含 name / description / regex（可编译）。"""
+    return [dict(item) for item in _BUILTIN_REDACT_RULES]
+
+
+def load_builtin_rules(names) -> list:
+    """把 `--builtin` 参数（逗号分隔字符串或列表）解析为 [(规则名, 编译后正则)]。
+
+    未知规则名/空名抛 FdeMemoryError；取值 None 返回空列表。
+    """
+    if names is None:
+        return []
+    raw_items = [names] if isinstance(names, str) else list(names)
+    wanted: list[str] = []
+    for raw in raw_items:
+        for part in str(raw).split(","):
+            name = part.strip()
+            if not name:
+                continue
+            if name not in wanted:
+                wanted.append(name)
+    if not wanted:
+        raise FdeMemoryError("--builtin 需要至少一个内置规则名")
+    known = {item["name"]: item for item in _BUILTIN_REDACT_RULES}
+    unknown = [name for name in wanted if name not in known]
+    if unknown:
+        raise FdeMemoryError(
+            f"未知内置规则：{', '.join(unknown)}（可选：{', '.join(item['name'] for item in _BUILTIN_REDACT_RULES)}）"
+        )
+    return [(name, re.compile(known[name]["regex"])) for name in wanted]
+
+
+def _find_rule_leaks(data, rules, path: str = "") -> list:
+    """递归找自定义/内置规则命中：返回 [{"path", "kind", "sample"}]。"""
+    leaks: list = []
+    if isinstance(data, dict):
+        for key, value in data.items():
+            here = f"{path}.{key}" if path else str(key)
+            leaks.extend(_find_rule_leaks(value, rules, here))
+        return leaks
+    if isinstance(data, (list, tuple)):
+        for index, item in enumerate(data):
+            leaks.extend(_find_rule_leaks(item, rules, f"{path}[{index}]" if path else f"[{index}]"))
+        return leaks
+    if isinstance(data, str):
+        for rule_name, rule_re in rules or ():
+            for match in rule_re.finditer(data):
+                leaks.append({
+                    "path": path or "$",
+                    "kind": f"内置规则 {rule_name}",
+                    "sample": match.group(0)[:80],
+                })
+    return leaks
+
+
 def _add_match_count(counts: dict, name: str, text: str, pattern) -> None:
     n = sum(1 for _ in pattern.finditer(text))
     if n:
@@ -442,10 +536,13 @@ def redact_summary(data: dict, extra_rules=None) -> dict:
     }
 
 
-def _scrub_report(report: dict, data: dict) -> dict:
+def _scrub_report(report: dict, data: dict, extra_rules=None) -> dict:
     """把校验报告中的泄漏样本替换掉，保证 --summary 输出不回显原文/敏感值。"""
+    leaks = list(find_leaks(data))
+    if extra_rules:
+        leaks.extend(_find_rule_leaks(data, extra_rules))
     samples = sorted(
-        {leak["sample"] for leak in find_leaks(data) if leak.get("sample")},
+        {leak["sample"] for leak in leaks if leak.get("sample")},
         key=len,
         reverse=True,
     )
@@ -1261,6 +1358,8 @@ def main(argv: list[str] | None = None) -> int:
     p_chk.add_argument("file")
     p_chk.add_argument("--strict", action="store_true")
     p_chk.add_argument("--rules", default=None, help="自定义脱敏规则文件（fde.memory.redact-rules/v1）")
+    p_chk.add_argument("--builtin", action="append", default=None,
+                       help="启用内置脱敏规则（逗号分隔，如 phone_cn,email）")
     p_chk.add_argument("--summary", action="store_true", help="附带脱敏摘要（不回显原文/敏感值）")
     p_chk.add_argument("--json", action="store_true", dest="as_json")
 
@@ -1288,8 +1387,15 @@ def main(argv: list[str] | None = None) -> int:
     p_red.add_argument("file")
     p_red.add_argument("--out", default=None, help="副本路径（默认 <组>.redacted.json）")
     p_red.add_argument("--rules", default=None, help="自定义脱敏规则文件（fde.memory.redact-rules/v1）")
+    p_red.add_argument("--builtin", action="append", default=None,
+                       help="启用内置脱敏规则（逗号分隔，如 phone_cn,email）")
     p_red.add_argument("--json", action="store_true", dest="as_json", help="只输出脱敏命中统计 JSON")
     p_red.add_argument("--force", action="store_true", help="副本已存在时覆盖")
+
+    p_rules = sub.add_parser("rules", help="内置脱敏规则库：list")
+    rules_sub = p_rules.add_subparsers(dest="rules_cmd", required=True)
+    p_rules_list = rules_sub.add_parser("list", help="列出内置脱敏规则")
+    p_rules_list.add_argument("--json", action="store_true", dest="as_json")
 
     args = parser.parse_args(argv)
 
@@ -1345,7 +1451,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(export_text(data))
             return 0
         if args.cmd == "check":
-            extra_rules = load_redact_rules(args.rules) if args.rules else []
+            custom_rules = load_redact_rules(args.rules) if args.rules else []
+            builtin_rules = load_builtin_rules(args.builtin)
+            extra_rules = custom_rules + builtin_rules
             path = Path(args.file)
             try:
                 data = load_snapshot(path)
@@ -1364,9 +1472,17 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             report = check_snapshot(data, path=path, strict=args.strict)
             report["path"] = str(path)
+            if builtin_rules:
+                for leak in _find_rule_leaks(data, builtin_rules):
+                    msg = f"{leak['path']} {'含' if args.strict else '疑似含'}{leak['kind']}"
+                    if args.strict:
+                        report["errors"].append(f"{msg}：{leak['sample']}")
+                    else:
+                        report["warnings"].append(msg)
+                report["ok"] = not report["errors"] and (not args.strict or not report["warnings"])
             if args.summary:
                 summary = redact_summary(data, extra_rules)
-                report = _scrub_report(report, data)
+                report = _scrub_report(report, data, extra_rules)
                 if args.as_json:
                     print(json.dumps({**report, "summary": summary}, ensure_ascii=False, indent=2))
                 else:
@@ -1478,7 +1594,9 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"[{item['field']}#{item['index']}] {item['text']}")
             return 0
         if args.cmd == "redact":
-            extra_rules = load_redact_rules(args.rules) if args.rules else []
+            custom_rules = load_redact_rules(args.rules) if args.rules else []
+            builtin_rules = load_builtin_rules(args.builtin)
+            extra_rules = custom_rules + builtin_rules
             src = Path(args.file)
             data = load_snapshot(src)
             out = Path(args.out) if args.out else default_redact_path(src)
@@ -1487,20 +1605,30 @@ def main(argv: list[str] | None = None) -> int:
             if out.exists() and not args.force:
                 raise FdeMemoryError(f"脱敏副本已存在：{out}（要覆盖请加 --force）")
             leaks = find_leaks(data)
-            summary = redact_summary(data, extra_rules) if (args.rules or args.as_json) else None
+            summary = redact_summary(data, extra_rules) if (extra_rules or args.as_json) else None
             save_snapshot(out, redact_snapshot(data, extra_rules))
             if args.as_json:
                 print(json.dumps(summary, ensure_ascii=False, indent=2))
                 return 0
-            if args.rules:
+            if extra_rules:
                 print(f"已输出脱敏副本：{out}（命中 {summary['redacted_count']} 处）")
             else:
                 print(f"已输出脱敏副本：{out}（命中 {len(leaks)} 处）")
             for leak in leaks:
                 print(f"  - {leak['path']}：{leak['kind']}")
-            if args.rules:
+            if extra_rules:
                 for rule_name, count in summary["rules_hit"].items():
                     print(f"  - 规则 {rule_name}：{count}")
+            return 0
+        if args.cmd == "rules":
+            rules = builtin_redact_patterns()
+            if args.as_json:
+                print(json.dumps({"schema": BUILTIN_RULES_SCHEMA, "rules": rules},
+                                 ensure_ascii=False, indent=2))
+            else:
+                for item in rules:
+                    print(f"{item['name']}  —  {item['description']}")
+                    print(f"  regex: {item['regex']}")
             return 0
         return 2
     except FdeMemoryError as exc:
