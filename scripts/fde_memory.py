@@ -913,11 +913,45 @@ def _merge_key(field: str, item):
     return str(item).strip()
 
 
-def merge_snapshot(existing: dict, draft: dict, now=None) -> tuple:
-    """把 draft 增量合并进 existing：已有条目一律保留且不覆盖，只追加不重复的新条目。
+MERGE_STRATEGIES = ("keep-existing", "prefer-draft", "report-only")
 
-    返回 `(merged, added, skipped)`；不修改入参。
+
+def _merge_key_display(field: str, item) -> str:
+    """报告里可比较的字符串键（glossary 取 term、stakeholders 用 name/role 等）。"""
+    if field == "glossary" and isinstance(item, dict):
+        return str(item.get("term", "")).strip()
+    if field == "stakeholders" and isinstance(item, dict):
+        return f"{str(item.get('name', '')).strip()}/{str(item.get('role', '')).strip()}"
+    if field == "history" and isinstance(item, dict):
+        return f"{str(item.get('date', '')).strip()}/{str(item.get('summary', '')).strip()}"
+    return str(item).strip()
+
+
+def _merge_content_same(field: str, existing_item, draft_item) -> bool:
+    """同一自然键下内容是否相同（glossary 比 meaning，其余比整体/文本）。"""
+    if field == "glossary" and isinstance(existing_item, dict) and isinstance(draft_item, dict):
+        return str(existing_item.get("meaning", "")).strip() == str(draft_item.get("meaning", "")).strip()
+    if field == "stakeholders" and isinstance(existing_item, dict) and isinstance(draft_item, dict):
+        return str(existing_item.get("role", "")).strip() == str(draft_item.get("role", "")).strip()
+    if field == "history" and isinstance(existing_item, dict) and isinstance(draft_item, dict):
+        return str(existing_item.get("summary", "")).strip() == str(draft_item.get("summary", "")).strip()
+    return str(existing_item).strip() == str(draft_item).strip()
+
+
+def merge_snapshot_with_strategy(existing: dict, draft: dict, strategy: str = "keep-existing",
+                                 now=None) -> tuple:
+    """按策略把 draft 合并进 existing，返回 `(merged, summary)`；不修改入参。
+
+    strategy:
+      * keep-existing：已有条目保留，只追加新条目（旧 --merge 行为）；
+      * prefer-draft：同键内容不同 → 草稿替换（计入 overwritten），同键同内容跳过，新键追加；
+      * report-only：不产出待写合并结果，只统计 conflicts（同键内容不同）与 added。
+    summary 含 `added / skipped / overwritten / conflicts / strategy`。
     """
+    if strategy not in MERGE_STRATEGIES:
+        raise FdeMemoryError(
+            f"未知合并策略：{strategy!r}（可选：{'|'.join(MERGE_STRATEGIES)}）"
+        )
     _check_snapshot_shape(existing)
     _check_snapshot_shape(draft)
     if existing.get("series") != draft.get("series"):
@@ -927,18 +961,57 @@ def merge_snapshot(existing: dict, draft: dict, now=None) -> tuple:
     merged = copy.deepcopy(existing)
     added = {field: 0 for field in DIFF_FIELDS}
     skipped = 0
+    overwritten = 0
+    conflicts: list = []
     for field in DIFF_FIELDS:
-        seen = {_merge_key(field, item) for item in merged.get(field, [])}
+        existing_items = merged.get(field, [])
+        index_by_key: dict = {}
+        for index, item in enumerate(existing_items):
+            index_by_key.setdefault(_merge_key(field, item), index)
         for item in draft.get(field, []):
             key = _merge_key(field, item)
-            if key in seen:
-                skipped += 1
+            if key in index_by_key:
+                old_item = merged[field][index_by_key[key]]
+                same = _merge_content_same(field, old_item, item)
+                if strategy == "keep-existing":
+                    skipped += 1
+                    if not same:
+                        conflicts.append({"field": field, "key": _merge_key_display(field, item)})
+                elif strategy == "prefer-draft":
+                    if same:
+                        skipped += 1
+                    else:
+                        merged[field][index_by_key[key]] = copy.deepcopy(item)
+                        overwritten += 1
+                        conflicts.append({"field": field, "key": _merge_key_display(field, item)})
+                else:  # report-only
+                    if same:
+                        skipped += 1
+                    else:
+                        conflicts.append({"field": field, "key": _merge_key_display(field, item)})
                 continue
-            seen.add(key)
-            merged[field].append(copy.deepcopy(item))
+            index_by_key[key] = len(existing_items)
+            existing_items.append(copy.deepcopy(item))
             added[field] += 1
-    _bump(merged, now)
-    return merged, added, skipped
+    if strategy != "report-only":
+        _bump(merged, now)
+    summary = {
+        "strategy": strategy,
+        "added": added,
+        "skipped": skipped,
+        "overwritten": overwritten,
+        "conflicts": conflicts,
+    }
+    return merged, summary
+
+
+def merge_snapshot(existing: dict, draft: dict, now=None) -> tuple:
+    """把 draft 增量合并进 existing：已有条目一律保留且不覆盖，只追加不重复的新条目。
+
+    返回 `(merged, added, skipped)`；不修改入参（T-1436 兼容入口）。
+    """
+    merged, summary = merge_snapshot_with_strategy(existing, draft, "keep-existing", now=now)
+    return merged, summary["added"], summary["skipped"]
 
 
 # --------------------------------------------------------------------------- #
@@ -1450,6 +1523,8 @@ def main(argv: list[str] | None = None) -> int:
     p_from.add_argument("--force", action="store_true", help="目标已存在时覆盖")
     p_from.add_argument("--dry-run", action="store_true", dest="dry_run", help="只打印草稿，不写文件")
     p_from.add_argument("--merge", action="store_true", help="增量合并到已有快照（保留手工条目）")
+    p_from.add_argument("--strategy", default=None,
+                        help="merge 策略：keep-existing|prefer-draft|report-only（缺省 keep-existing）")
     p_from.add_argument("--into", default=None, help="merge 模式目标文件（缺省 discovery/<组>.memory.json）")
     p_from.add_argument("--hive-dir", default=None, dest="hive_dir", help="协调仓目录（按组名解析 discovery/<组>.md）")
     p_from.add_argument("--json", action="store_true", dest="as_json", help="merge 模式输出 JSON 报告")
@@ -1497,6 +1572,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if getattr(args, "strategy", None) is not None:
+            if args.strategy not in MERGE_STRATEGIES:
+                raise FdeMemoryError(
+                    f"未知合并策略：{args.strategy!r}（可选：{'|'.join(MERGE_STRATEGIES)}）"
+                )
+            if args.cmd == "from-discovery" and not args.merge:
+                raise FdeMemoryError("--strategy 只能与 --merge 一起使用")
         if args.cmd == "init":
             path = snapshot_path_for(args.out, args.series)
             if path.exists() and not args.force:
@@ -1613,16 +1695,44 @@ def main(argv: list[str] | None = None) -> int:
                     base = load_snapshot(out)
                 else:
                     base = empty_snapshot(draft["series"], now=now)
-                merged, added, skipped = merge_snapshot(base, draft, now=now)
+                explicit_strategy = args.strategy is not None
+                strategy = args.strategy or "keep-existing"
+                merged, summary = merge_snapshot_with_strategy(base, draft, strategy, now=now)
+                added = summary["added"]
+                skipped = summary["skipped"]
+                overwritten = summary["overwritten"]
+                conflicts = summary["conflicts"]
                 report = {
                     "path": str(out),
                     "added": added,
                     "skipped": skipped,
                     "dry_run": bool(args.dry_run),
                 }
-                if args.dry_run:
+                if explicit_strategy:
+                    # 旧 --merge（未显式传 --strategy）保持原有 4 字段，兼容 T-1436 断言；
+                    # 显式传策略时附带策略与冲突/覆盖信息。
+                    report.update({
+                        "strategy": strategy,
+                        "overwritten": overwritten,
+                        "conflicts": conflicts,
+                    })
+                no_write = bool(args.dry_run) or strategy == "report-only"
+                if no_write:
                     if args.as_json:
                         print(json.dumps(report, ensure_ascii=False, indent=2))
+                    elif explicit_strategy or strategy == "report-only":
+                        total = sum(added.values())
+                        tag = "report-only" if strategy == "report-only" else "dry-run"
+                        print(
+                            f"[{tag}] {out}（策略 {strategy}：新增 {total} 条，"
+                            f"覆盖 {overwritten} 条，跳过 {skipped} 条，冲突 {len(conflicts)} 条）"
+                        )
+                        for field in DIFF_FIELDS:
+                            print(f"  - {field}: +{added[field]}")
+                        if conflicts:
+                            print("冲突：")
+                            for item in conflicts:
+                                print(f"  - {item['field']}: {item['key']}")
                     else:
                         print(export_json(merged))
                         print(f"# dry-run：未写入 {out}", file=sys.stderr)
@@ -1630,6 +1740,18 @@ def main(argv: list[str] | None = None) -> int:
                 save_snapshot(out, merged)
                 if args.as_json:
                     print(json.dumps(report, ensure_ascii=False, indent=2))
+                elif explicit_strategy:
+                    total = sum(added.values())
+                    print(
+                        f"已合并：{out}（策略 {strategy}：新增 {total} 条，"
+                        f"覆盖 {overwritten} 条，跳过 {skipped} 条，冲突 {len(conflicts)} 条）"
+                    )
+                    for field in DIFF_FIELDS:
+                        print(f"  - {field}: +{added[field]}")
+                    if conflicts:
+                        print("冲突：")
+                        for item in conflicts:
+                            print(f"  - {item['field']}: {item['key']}")
                 else:
                     total = sum(added.values())
                     print(f"已合并：{out}（新增 {total} 条，跳过重复 {skipped} 条）")
