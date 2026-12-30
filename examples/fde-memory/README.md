@@ -9,6 +9,7 @@
 | `internal-light.memory.json` | 一份已脱敏的 `fde.memory/v1` 样例（组 `internal-light`，与 `discovery/internal-light.md` 的业务口径一致） |
 | `internal-light.v03.memory.json` | v0.3 业务示意快照（组 `internal-light`，与上一份形成增删改 diff；虚构内容、无敏感信息） |
 | `internal-light.v04.memory.json` | v0.4 业务示意快照（组 `internal-light`，新增版本历史/发布/内置规则说明；虚构内容、无敏感信息） |
+| `internal-light.v05.memory.json` | v0.5 业务示意快照（组 `internal-light`，新增历史清理与对比/快照合并/签名验签/规则库/多关键词检索说明；虚构内容、无敏感信息） |
 | `redact-rules.sample.json` | 合法的 `fde.memory.redact-rules/v1` 规则样例（手机号 / 员工号 / 合同号，假数据演示用） |
 | `redact-rules.builtin-sample.json` | 与内置规则同名的 `fde.memory.redact-rules/v1` 自定义规则样例（假数据演示用） |
 
@@ -143,6 +144,85 @@ python scripts/fde_memory.py check /tmp/demo/internal-light.memory.json \
 python scripts/fde_memory.py diff \
   examples/fde-memory/internal-light.v03.memory.json \
   examples/fde-memory/internal-light.v04.memory.json --json
+```
+
+## v0.5 用法演示（history prune/diff / merge / sign/verify / rules 导入导出试跑 / query 增强）
+
+> 全部离线、纯本地文件（历史目录、规则库、签名密钥都用临时目录与临时假密钥），下面的路径与内容都是虚构示意，不写真实客户数据。
+
+### history prune / history diff：清理旧版本 + 对比两版
+
+```sh
+# 先把 v0.5 样例存进临时历史目录（演示：存两次）
+python scripts/fde_memory.py history save examples/fde-memory/internal-light.v05.memory.json --history-dir /tmp/fde-history --json
+python scripts/fde_memory.py history save examples/fde-memory/internal-light.v05.memory.json --history-dir /tmp/fde-history --json
+
+# 默认 dry-run 只报告（kept/deleted 列表）；--apply 才真正删除旧版本
+python scripts/fde_memory.py history prune internal-light --keep 1 --history-dir /tmp/fde-history --json
+python scripts/fde_memory.py history prune internal-light --keep 1 --apply --history-dir /tmp/fde-history --json
+
+# 比较两版历史快照（时间戳/唯一片段/latest 均可）
+python scripts/fde_memory.py history diff internal-light <ts1> <ts2> --history-dir /tmp/fde-history --json
+```
+
+### merge：合并两份快照（列表去重合并 + 标量冲突 --prefer）
+
+```sh
+python scripts/fde_memory.py merge \
+  examples/fde-memory/internal-light.v04.memory.json \
+  examples/fde-memory/internal-light.v05.memory.json \
+  --out /tmp/demo/fde-v02.memory.json --json
+
+# 标量冲突按 --prefer theirs 取值；输出已存在且内容不同需 --force；--dry-run 不写盘
+python scripts/fde_memory.py merge examples/fde-memory/internal-light.v04.memory.json \
+  examples/fde-memory/internal-light.v05.memory.json --out /tmp/demo/fde-v02.memory.json \
+  --prefer theirs --force --dry-run
+```
+
+### sign / verify：快照签名与验签（fde.memory.sig/v1，HMAC-SHA256）
+
+```sh
+# 演示用临时假密钥（真实密钥文件不入库、不进仓库）
+printf 'demo-hmac-key-0001' > /tmp/demo-hmac.key
+python scripts/fde_memory.py sign examples/fde-memory/internal-light.v05.memory.json --key-file /tmp/demo-hmac.key --json
+python scripts/fde_memory.py verify examples/fde-memory/internal-light.v05.memory.json --json
+python scripts/fde_memory.py verify examples/fde-memory/internal-light.v05.memory.json --key-file /tmp/demo-hmac.key --json
+```
+
+### rules export / import / test：规则库导出、导入与试跑
+
+```sh
+# 导出内置 + 自定义规则库（fde.redact.rules/v1）
+python scripts/fde_memory.py rules export --out /tmp/demo/rules.export.json --json
+
+# 导入到自定义规则库（缺省 HIVE_FDE_REDACT_RULES 或 ~/.hive/fde_redact_rules.json；--rules-out 可覆盖）
+python scripts/fde_memory.py rules import /tmp/demo/rules.export.json --rules-out /tmp/demo/fde_redact_rules.json --json
+# --merge 与内置规则合并后写入（同名去重）
+python scripts/fde_memory.py rules import /tmp/demo/rules.export.json --merge --rules-out /tmp/demo/fde_redact_rules.json --json
+
+# 试跑规则：每条命中数 + 脱敏命中片段（前 2 后 2，不输出原文敏感串）
+python scripts/fde_memory.py rules test --text "联系 13900001111 或 fan.li@example.test" --builtin phone_cn,email --json
+python scripts/fde_memory.py rules test --text "员工号 EMP-1234" --rules /tmp/demo/fde_redact_rules.json --json
+```
+
+### query：多关键词 / --field / --any / --json
+
+```sh
+# 多关键词缺省 AND（全部命中）；--any 为 OR（任一命中）
+python scripts/fde_memory.py query 快照 签名 --file examples/fde-memory/internal-light.v05.memory.json --json
+python scripts/fde_memory.py query 签名 规则库 --any --file examples/fde-memory/internal-light.v05.memory.json --json
+# --field term|stakeholder|redline|quirk|history 限定单字段；非法值 exit 2
+python scripts/fde_memory.py query 负责人 --field stakeholder --file examples/fde-memory/internal-light.v05.memory.json --json
+# 单关键词输出与旧版完全一致（兼容）
+python scripts/fde_memory.py query MOU --file examples/fde-memory/internal-light.v05.memory.json --json
+```
+
+### diff：v04 → v05 样例对比
+
+```sh
+python scripts/fde_memory.py diff \
+  examples/fde-memory/internal-light.v04.memory.json \
+  examples/fde-memory/internal-light.v05.memory.json --json
 ```
 
 ## 注意

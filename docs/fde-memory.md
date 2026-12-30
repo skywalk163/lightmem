@@ -294,3 +294,99 @@ python scripts/fde_memory.py redact discovery/fde-v02.memory.json \
 - **默认行为不变**：`history` / `publish` / `rules` 为新增子命令；`from-discovery` 不传 `--strategy`、`redact` 不传 `--builtin` 时输出与旧版一致。
 - **离线、不外发**：所有命令只读写本地文件；历史目录默认在 `~/.hive/fde_memory_history`，不写入仓库默认路径，不联网、不写 LightMem 服务、不向外部发送数据。
 - **不写真实敏感数据**：测试和样例一律使用虚构假号/假邮箱；内置规则只打码已知形状，不替代人工复核。
+
+## 8. v0.5 新增能力（T-1513 ~ T-1518）
+
+v0.5 同样不改 `fde.memory/v1` 快照契约、**默认行为不变**（不加新参数时既有命令输出与 v0.4 一致）；全部命令**离线**运行、**不外发**（只读写本地文件，不联网、不连 LightMem 服务、不写网络）。
+
+### 8.1 `history prune`：按保留数清理旧历史版本
+
+- 用法：
+
+```sh
+python scripts/fde_memory.py history prune fde-v02 --keep 2 --history-dir /tmp/fde-history
+python scripts/fde_memory.py history prune fde-v02 --keep 2 --apply --history-dir /tmp/fde-history --json
+```
+
+- 默认 **dry-run**（等价显式 `--dry-run`）只报告不改文件；`--apply` 才实际删除旧版本；`--apply` 与 `--dry-run` 互斥（同时给报错 exit 2）。
+- 保留口径：按历史文件名 UTC 时间戳（`<UTC 时间戳>[-seq].json`）升序，保留最新 `--keep N` 个，其余删除；`kept` / `deleted` 为快照名（时间戳）列表。
+- `--json` 输出：`{"series","dir","keep","total","apply","dry_run","kept":[...],"deleted":[...],"kept_count","deleted_count","freed_bytes"}`；dry-run 时 `deleted` 列出「将删除」的版本而 `deleted_count` 恒为 0；`--apply` 后 `deleted_count` 为实际删除数、`freed_bytes` 为释放字节数。
+- 错误：`--keep` 非正整数（N<=0）→ `拒绝：--keep 必须是正整数（N>=1）…` **exit 2**；坏历史目录如实报错（历史目录或系列目录不是目录、系列目录含无法识别的条目）→ exit 2 且不删任何文件；无历史时为空报告 exit 0。
+
+### 8.2 `history diff <ts1> <ts2>`：两版历史快照对比
+
+- 用法：
+
+```sh
+python scripts/fde_memory.py history diff fde-v02 20261229T080000Z 20261229T080003Z --history-dir /tmp/fde-history
+python scripts/fde_memory.py history diff fde-v02 latest 20261229T080003Z --history-dir /tmp/fde-history --json
+```
+
+- 读取同一系列的两个历史版本，复用 `diff` 既有语义输出 `added` / `removed` / `changed`（`fde.memory.diff/v1`，`a`/`b` 为两版时间戳并附 `series`）；文本模式复用 `diff` 的 Markdown 渲染（完全相同输出「无变化」）。
+- `<ts>` 支持完整时间戳、唯一片段与 `latest`；时间戳不存在 / 片段歧义 / 无历史 / 历史版本不是合法 JSON → 报错非零。
+
+### 8.3 `merge <base> <theirs> --out FILE`：合并两份快照
+
+- 用法：
+
+```sh
+python scripts/fde_memory.py merge discovery/base.memory.json discovery/theirs.memory.json --out discovery/merged/fde-v02.memory.json --json
+python scripts/fde_memory.py merge ... --out ... --prefer theirs --force --dry-run
+```
+
+- 两份输入都必须是合法 `fde.memory/v1` 快照（缺文件 / 坏 JSON / schema 不对 → 报错非零）。
+- 列表字段（`glossary`/`stakeholders`/`compliance_redlines`/`data_quirks`/`history`）按自然键（term 忽略大小写 / name / 文本 / date+summary）**按条目合并去重**：保留 base 顺序，再追加 theirs 中 base 没有的新条目；同键但内容不同的条目保留 base 版本。
+- 标量字段（`schema` 以外的顶层非列表字段，如 `updated_at` / `series`）两端不同即记为冲突 `{"field","base","theirs","chosen"}`，按 `--prefer base|theirs`（缺省 `base`）取值；非法 `--prefer` 报错 exit 2。
+- `--out` 已存在：内容相同 → `action:"unchanged"` 不重写；内容不同且无 `--force` → 报错非零且目标不变；`--dry-run` 只出报告不写盘。
+- `--json` 输出：`{"path","written","action","added","kept_base","kept_theirs","conflicts","sha256"}`（`added`/`kept_base`/`kept_theirs` 为按字段计数 dict，`action ∈ written|unchanged|dry_run`，`sha256` 为合并结果字节）；合并结果可直接过 `check --strict`。
+
+### 8.4 `sign` / `verify`：快照签名与验签（`fde.memory.sig/v1`，HMAC-SHA256）
+
+- 用法：
+
+```sh
+python scripts/fde_memory.py sign discovery/fde-v02.memory.json --key-file /secure/hmac.key --json
+python scripts/fde_memory.py verify discovery/fde-v02.memory.json --json
+python scripts/fde_memory.py verify discovery/fde-v02.memory.json --key-file /secure/hmac.key --json
+```
+
+- `sign <file> --key-file <path> [--sig-out FILE] [--json]` 先确认快照合法，再产出 `<file>.sig.json`（或 `--sig-out`）：
+
+```json
+{"schema": "fde.memory.sig/v1", "file": "<basename>", "sha256": "<快照字节 sha256>",
+ "algorithm": "HMAC-SHA256", "mac": "<hex>", "at": "2026-12-30T08:00:00+08:00"}
+```
+
+  其中 `sha256` 为快照原样字节的 sha256，`mac = HMAC-SHA256(key_bytes, sha256_ascii_bytes)` 的小写 hex；`--json` 报告额外带 `sig_path`。
+- `verify <file> [--sig FILE] [--key-file <path>] [--json]`：比对快照 sha256 与签名是否一致；**给了 `--key-file` 才重算 mac**（按快照实际 sha256 重算并常量时间比对）；输出 `{"ok":bool,"sha_ok":bool,"mac_checked":bool,"mac_ok":bool|null}`，`ok=false` **exit 1**；不给 key 时 `mac_checked=false`、`mac_ok=null`。
+- 密钥守卫：`--key-file` 不存在 / 是目录 / 为空（含只有空白）/ 路径含 `..`（路径穿越）一律拒绝（exit 2）；缺签名文件、签名坏 JSON、签名 `schema` 或 `algorithm` 不对同样报错非零。
+- **不改变既有 `publish` / `check` 行为**：不强制签名，也不因缺少签名而失败（老卡零迁移）。
+
+### 8.5 `rules export / import / test`：脱敏规则库导入导出与试跑
+
+- 规则库文件格式（`schema: fde.redact.rules/v1`）：`{"schema":"fde.redact.rules/v1","rules":[{"name","description","regex"}]}`。
+- 自定义规则库路径约定：环境变量 `HIVE_FDE_REDACT_RULES`，缺省 `~/.hive/fde_redact_rules.json`（`rules import` 写这里，`--rules-out FILE` 可覆盖；`rules export` 从这里读自定义规则并叠加内置）。
+- `rules export --out FILE [--library FILE] [--json]`：导出内置 6 条 + 自定义规则（内置在前、同名去重）为 `fde.redact.rules/v1`；`--json` 报告 `{"path","schema","count","names","sha256"}`。
+- `rules import FILE [--merge] [--rules-out FILE] [--json]`：校验每项 `name` 非空、`regex` 非空且可编译、`description` 为字符串、结构/`schema` 合法（非法 regex/结构 `拒绝：…` **exit 2** 且不写库）；同名去重（文件内重复 + 与已有规则重名都计入 `skipped`）；缺省**只写导入规则库**，`--merge` 与内置规则合并（内置 + 目标库既有规则 + 导入新规则）；`--json` 报告 `{"path","schema","merge","imported","skipped","total","names","sha256"}`。
+- `rules test --text "…" [--builtin phone_cn,email] [--rules FILE] [--json]`：返回每条规则命中数 `count` 与脱敏命中片段 `hits`（**前 2 后 2**，长度 <=4 全掩码，如 `13*******11` / `EM****34`，绝不输出原文敏感串）；缺省试跑全部内置 6 条规则，`--builtin` 取内置子集，`--rules` 叠加自定义规则文件（新 `fde.redact.rules/v1` 与旧 `fde.memory.redact-rules/v1` 均可读）；`--json` 输出 `{"text_length","total_hits","rules":[{"name","description","count","hits"}]}`。
+
+### 8.6 `query` 检索增强：多关键词 / `--field` / `--any` / `--json`
+
+- 用法：
+
+```sh
+python scripts/fde_memory.py query 对账 工作日 --file discovery/fde-v02.memory.json --json
+python scripts/fde_memory.py query 对账 签字 --any --file discovery/fde-v02.memory.json
+python scripts/fde_memory.py query 负责人 --field stakeholder --file discovery/fde-v02.memory.json --json
+```
+
+- 多关键词缺省 **AND**（全部关键词命中）；`--any` 为 OR（任一命中）；`--field term|stakeholder|redline|quirk|history` 限定单字段（别名映射 term→glossary、stakeholder→stakeholders、redline→compliance_redlines、quirk→data_quirks、history→history；非法取值 exit 2）。
+- 高级模式 `--json` 输出 `{"schema":"fde.memory.query/v1","query":[...],"hits":[{"field","key","text","score"}]}`：`key` 为自然键（术语 term / 干系人 name / 红线与 quirk 文本 / 历史日期），`score` = 各关键词在条目检索文本中出现次数之和（忽略大小写），按 `(-score, 字段顺序, 原序)` 稳定排序；空结果 exit 0。
+- **既有单关键词输出保持兼容**：只给一个关键词且不带 `--any` / `--field` 时，文本输出 `[field#index] text` 与 `--json` 的 `{schema, query(字符串), matches, count}` 与 v0.3 完全一致。
+
+### 8.7 v0.5 样例与边界
+
+- 样例：`examples/fde-memory/internal-light.v05.memory.json`（合法 `fde.memory/v1`，组 `internal-light`；与 v04 样例在五类内容上均形成 diff；复制为规范文件名 `internal-light.memory.json` 后 `check --strict` 通过；全部为虚构数据、无内部信息）。
+- **默认行为不变**：`history prune/diff`、`merge`、`sign/verify`、`rules export/import/test` 均为新增子命令/参数；`query` 单关键词输出不变；`publish` / `check` 不强制签名。
+- **离线、不外发**：所有命令只读写本地文件；签名密钥由调用方以本地文件提供（示例与测试只用临时生成的假密钥，不写入真实密钥）；规则库与历史目录缺省都在 `~/.hive/` 下，不写入仓库默认路径。
+- **不写真实敏感数据**：测试与样例一律使用虚构假号/假邮箱；`rules test` 的命中片段默认脱敏显示，`--json` 同样只输出脱敏片段。
