@@ -32,7 +32,7 @@ import (
 // MCP 服务端常量
 const (
 	MCPDefaultName    = "lightmem"
-	MCPDefaultVersion = "0.2.0"
+	MCPDefaultVersion = "0.2.1"
 	MCPProtocolLegacy = "2025-11-25"
 	MCPProtocolModern = "2026-07-28"
 )

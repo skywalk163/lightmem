@@ -57,7 +57,7 @@ func main() {
 	}
 
 	mcpSrv := kernel.NewMCPServer(*restBase)
-	mcpSrv.SetServerVersion("0.2.0")
+	mcpSrv.SetServerVersion("0.2.1")
 	_ = timeout
 
 	// R21 T3（解 D-1）：stdio 没有请求头，无法像 HTTP 那样从 Authorization 解析身份。
@@ -78,7 +78,7 @@ func main() {
 
 	switch *transport {
 	case "stdio":
-		log.Printf("[mcp] stdio transport: lightmem-mcp v0.2.0 base=%s", *restBase)
+		log.Printf("[mcp] stdio transport: lightmem-mcp v0.2.1 base=%s", *restBase)
 		stdioSrv := kernel.NewStdioServer(mcpSrv, os.Stdin, os.Stdout)
 		stdioSrv.Run()
 	case "http":

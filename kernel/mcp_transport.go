@@ -123,7 +123,7 @@ func (s *HTTPServer) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":          "ok",
 		"service":         "lightmem-mcp",
-		"version":         "0.2.0",
+		"version":         "0.2.1",
 		"upstream":        upstream,
 		"upstream_status": upstreamStatus,
 	})

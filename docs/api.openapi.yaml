@@ -10,7 +10,7 @@ info:
     既有核心路由与 `kernel/router.go` 对齐；任务画布、Skill/资产治理、硬预算/Loadout 路由由显式开关或 Enable 函数装配，默认关闭。OpenAPI 只记录实际实现的契约，完整启用与后端边界见 docs/api.md 及 docs/plans/lightmem-upgrade-20261223.md。
 
     对应章节：§4.4（API 骨架）、§3.1/§3.4（召回与融合）、§7.3/§7.4/§7.5（GDPR 合规）。
-  version: 0.2.0
+  version: 0.2.1
   contact:
     name: LightMem Team
   license:

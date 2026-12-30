@@ -17,6 +17,7 @@
 版本历史：
   0.1.0 — 基础版（R5-C 交付，stdlib-only，无重试/类型）
   0.2.0 — 生产级增强（type hints / 异常分层 / 重试 / 上下文管理器）
+  0.2.1 — FDE v0.8 收官发布（版本号 patch +1）
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 
 # ---------------------------------------------------------------------------
