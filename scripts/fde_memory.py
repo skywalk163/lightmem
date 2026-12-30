@@ -49,6 +49,7 @@ CLI
 `rules export/import/test`（T-1516）：脱敏规则库导出（fde.redact.rules/v1）、导入校验去重与试跑（片段脱敏）。
 `query`（T-1517）：多关键词 AND/OR（`--any`）、`--field` 字段过滤、`--json` 输出 hits（含 score），单关键词输出保持兼容。
 `report`（T-1572）：快照可读报告（md/html，HTML 单文件内联 CSS 无外链并全转义，fde.memory.report/v1）。
+`diff --format md|html [--out FILE]`（T-1573）：差异报告 md/html（复用既有 diff 语义，HTML 内联无外链全转义）。
 """
 
 from __future__ import annotations
@@ -1602,6 +1603,77 @@ def format_diff_markdown(diff: dict) -> str:
     return "\n".join(lines).rstrip()
 
 
+def render_diff_html(diff: dict) -> str:
+    """把 diff 结果渲染为单文件 HTML 报告（内联 CSS、无外链、全部转义）。"""
+    import html as _html
+
+    e = lambda v: _html.escape(str(v), quote=True)  # noqa: E731
+    has_any = any(
+        diff.get(field, {}).get(kind)
+        for field in DIFF_FIELDS
+        for kind in ("added", "removed", "changed")
+    )
+    css = (
+        "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;"
+        "margin:24px;color:#222;line-height:1.6}"
+        "h1{font-size:22px}h2{font-size:17px;margin-top:20px}h3{font-size:14px;margin:12px 0 4px}"
+        "ul{margin:4px 0 8px 20px}.muted{color:#888}"
+        ".added{color:#1a7f37}.removed{color:#cf222e}.changed{color:#9a6700}"
+    )
+    parts = [
+        "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n",
+        f"<title>业务记忆差异报告：{e(diff.get('a', ''))} → {e(diff.get('b', ''))}</title>\n",
+        f"<style>{css}</style>\n</head>\n<body>\n",
+        f"<h1>业务记忆差异：{e(diff.get('a', ''))} → {e(diff.get('b', ''))}</h1>\n",
+    ]
+    if not has_any:
+        parts.append("<p class=\"muted\">无变化</p>\n</body>\n</html>\n")
+        return "".join(parts)
+    for field in DIFF_FIELDS:
+        section = diff.get(field, {"added": [], "removed": [], "changed": []})
+        parts.append(f"<section><h2>{e(field)}（{e(_DIFF_LABELS[field])}）</h2>\n")
+        if not any(section.get(kind) for kind in ("added", "removed", "changed")):
+            parts.append("<p class=\"muted\">（无变化）</p></section>\n")
+            continue
+        if section.get("added"):
+            parts.append("<h3 class=\"added\">新增</h3><ul>")
+            parts.extend(f"<li>{e(_diff_render_item(field, item))}</li>" for item in section["added"])
+            parts.append("</ul>\n")
+        if section.get("removed"):
+            parts.append("<h3 class=\"removed\">删除</h3><ul>")
+            parts.extend(f"<li>{e(_diff_render_item(field, item))}</li>" for item in section["removed"])
+            parts.append("</ul>\n")
+        if section.get("changed"):
+            parts.append("<h3 class=\"changed\">修改</h3><ul>")
+            for item in section["changed"]:
+                parts.append(
+                    f"<li>{e(item.get('key', ''))}：{e(item.get('old', ''))} → {e(item.get('new', ''))}</li>"
+                )
+            parts.append("</ul>\n")
+        parts.append("</section>\n")
+    parts.append("</body>\n</html>\n")
+    return "".join(parts)
+
+
+def _write_text_output(out, content: str) -> Path:
+    """原子写文本输出文件（UTF-8）。"""
+    out_path = Path(out)
+    if out_path.exists() and out_path.is_dir():
+        raise FdeMemoryError(f"输出路径是目录：{out_path}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_name(out_path.name + f".tmp.{os.getpid()}")
+    try:
+        tmp.write_bytes(content.encode("utf-8"))
+        os.replace(tmp, out_path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return out_path
+
+
 # --------------------------------------------------------------------------- #
 # 关键词检索（T-1437：只读）
 # --------------------------------------------------------------------------- #
@@ -2557,9 +2629,12 @@ def main(argv: list[str] | None = None) -> int:
                           help="渲染前启用内置脱敏规则（逗号分隔，如 phone_cn,email）")
     p_report.add_argument("--json", action="store_true", dest="as_json")
 
-    p_diff = sub.add_parser("diff", help="比较两份业务记忆快照（只读）")
+    p_diff = sub.add_parser("diff", help="比较两份业务记忆快照（只读，md/html 报告）")
     p_diff.add_argument("a")
     p_diff.add_argument("b")
+    p_diff.add_argument("--format", choices=("md", "html"), default="md",
+                        help="报告格式：md（缺省）或 html（单文件内联 CSS 无外链）")
+    p_diff.add_argument("--out", default=None, help="报告输出文件（缺省打印到 stdout）")
     p_diff.add_argument("--json", action="store_true", dest="as_json")
 
     p_merge_files = sub.add_parser(
@@ -2906,10 +2981,16 @@ def main(argv: list[str] | None = None) -> int:
             report = diff_snapshots(load_snapshot(pa), load_snapshot(pb))
             report["a"] = str(pa)
             report["b"] = str(pb)
+            rendered = render_diff_html(report) if args.format == "html" else format_diff_markdown(report)
+            if args.out and not args.as_json:
+                out_path = _write_text_output(args.out, rendered)
+                print(f"已生成差异报告：{out_path}（format={args.format}，{len(rendered.encode('utf-8'))} 字节）")
             if args.as_json:
+                if args.out:
+                    _write_text_output(args.out, rendered)
                 print(json.dumps(report, ensure_ascii=False, indent=2))
-            else:
-                print(format_diff_markdown(report))
+            elif not args.out:
+                print(rendered)
             return 0
         if args.cmd == "merge":
             report = merge_snapshot_files(
