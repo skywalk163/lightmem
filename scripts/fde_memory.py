@@ -50,6 +50,7 @@ CLI
 `query`（T-1517）：多关键词 AND/OR（`--any`）、`--field` 字段过滤、`--json` 输出 hits（含 score），单关键词输出保持兼容。
 `report`（T-1572）：快照可读报告（md/html，HTML 单文件内联 CSS 无外链并全转义，fde.memory.report/v1）。
 `diff --format md|html [--out FILE]`（T-1573）：差异报告 md/html（复用既有 diff 语义，HTML 内联无外链全转义）。
+`history verify <组>`（T-1574）：遍历历史快照及 .sig.json 批量验签（fde.memory.history.verify/v1）。
 """
 
 from __future__ import annotations
@@ -76,6 +77,7 @@ SIG_ALGORITHM = "HMAC-SHA256"
 REDACT_RULES_SCHEMA = "fde.redact.rules/v1"
 RULES_LIBRARY_ENV = "HIVE_FDE_REDACT_RULES"
 REPORT_SCHEMA = "fde.memory.report/v1"
+HISTORY_VERIFY_SCHEMA = "fde.memory.history.verify/v1"
 DIFF_FIELDS = ("glossary", "stakeholders", "compliance_redlines", "data_quirks", "history")
 SERIES_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -2267,6 +2269,67 @@ def history_diff(series, snap_a, snap_b, history_dir=None) -> dict:
     return report
 
 
+def history_verify(series, key_file=None, history_dir=None) -> dict:
+    """遍历某系列历史快照及其 `<snap>.json.sig.json` 批量验签。
+
+    返回 `fde.memory.history.verify/v1`：`{schema, series, ok, checked, items}`，
+    items 每项 `{ts, ok, sha_ok, mac_checked, mac_ok, reason}`。
+    给了 key 时缺签名 / 验签失败该项 ok=False；无历史组返回空态（ok=True, checked=0, items=[]）。
+    """
+    series_dir = _history_dir_guards(history_dir, series)
+    entries = _history_entries(series_dir)
+    key = _load_sign_key(key_file) if key_file is not None else None
+    items: list = []
+    for entry in entries:
+        ts = entry["snap"]
+        snap_path = Path(entry["path"])
+        sig_path = Path(str(snap_path) + ".sig.json")
+        try:
+            digest = _sha256_bytes(snap_path.read_bytes())
+        except OSError as exc:
+            items.append({"ts": ts, "ok": False, "sha_ok": False, "mac_checked": False,
+                          "mac_ok": None, "reason": f"读取历史快照失败：{exc}"})
+            continue
+        if not sig_path.is_file():
+            if key is not None:
+                items.append({"ts": ts, "ok": False, "sha_ok": False, "mac_checked": False,
+                              "mac_ok": None, "reason": "缺少签名"})
+            else:
+                items.append({"ts": ts, "ok": True, "sha_ok": False, "mac_checked": False,
+                              "mac_ok": None, "reason": "未签名（未给 --key-file，跳过）"})
+            continue
+        try:
+            payload = json.loads(sig_path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("签名文件顶层必须是 JSON 对象")
+            if payload.get("schema") != SIG_SCHEMA:
+                raise ValueError(f"签名 schema 必须是 {SIG_SCHEMA!r}")
+            if payload.get("algorithm") != SIG_ALGORITHM:
+                raise ValueError(f"签名 algorithm 必须是 {SIG_ALGORITHM!r}")
+        except (OSError, ValueError) as exc:
+            items.append({"ts": ts, "ok": False, "sha_ok": False, "mac_checked": False,
+                          "mac_ok": None, "reason": f"签名文件无效：{exc}"})
+            continue
+        sha_ok = hmac.compare_digest(str(payload.get("sha256", "")), digest)
+        mac_checked = key is not None
+        mac_ok = None
+        if mac_checked:
+            mac_ok = hmac.compare_digest(str(payload.get("mac", "")), _sig_mac(key, digest))
+        ok = bool(sha_ok and (mac_ok if mac_checked else True))
+        reason = ""
+        if not ok:
+            reason = "sha256 不一致" if not sha_ok else "mac 不一致"
+        items.append({"ts": ts, "ok": ok, "sha_ok": bool(sha_ok),
+                      "mac_checked": mac_checked, "mac_ok": mac_ok, "reason": reason})
+    return {
+        "schema": HISTORY_VERIFY_SCHEMA,
+        "series": series,
+        "ok": all(item["ok"] for item in items),
+        "checked": len(items),
+        "items": items,
+    }
+
+
 # --------------------------------------------------------------------------- #
 # 导出
 # --------------------------------------------------------------------------- #
@@ -2747,6 +2810,13 @@ def main(argv: list[str] | None = None) -> int:
     p_hdiff.add_argument("ts2", help="新版本时间戳（或唯一片段 / latest）")
     p_hdiff.add_argument("--history-dir", default=None, dest="history_dir")
     p_hdiff.add_argument("--json", action="store_true", dest="as_json")
+
+    p_hverify = history_sub.add_parser("verify", help="遍历历史快照及签名批量验签（只读）")
+    p_hverify.add_argument("series")
+    p_hverify.add_argument("--key-file", default=None, dest="key_file",
+                           help="给了则要求每个历史快照有签名并重算 mac（缺签名/失败 exit 1）")
+    p_hverify.add_argument("--history-dir", default=None, dest="history_dir")
+    p_hverify.add_argument("--json", action="store_true", dest="as_json")
 
     args = parser.parse_args(argv)
 
@@ -3244,6 +3314,20 @@ def main(argv: list[str] | None = None) -> int:
                     if report["deleted"]:
                         print("  待删：" + ", ".join(report["deleted"]))
                 return 0
+            if args.history_cmd == "verify":
+                report = history_verify(args.series, key_file=args.key_file,
+                                        history_dir=args.history_dir)
+                if args.as_json:
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
+                else:
+                    tag = "OK" if report["ok"] else "FAIL"
+                    failed = sum(1 for item in report["items"] if not item["ok"])
+                    print(f"[{tag}] 历史验签：{report['series']}（共 {report['checked']} 个，失败 {failed} 个）")
+                    for item in report["items"]:
+                        status = "OK" if item["ok"] else "FAIL"
+                        extra = f"：{item['reason']}" if item.get("reason") else ""
+                        print(f"  - {item['ts']} {status}{extra}")
+                return 0 if report["ok"] else 1
             if args.history_cmd == "diff":
                 report = history_diff(args.series, args.ts1, args.ts2, history_dir=args.history_dir)
                 if args.as_json:
