@@ -48,6 +48,7 @@ CLI
 `sign` / `verify`（T-1515）：快照内容完整性签名与验签（fde.memory.sig/v1，HMAC-SHA256）。
 `rules export/import/test`（T-1516）：脱敏规则库导出（fde.redact.rules/v1）、导入校验去重与试跑（片段脱敏）。
 `query`（T-1517）：多关键词 AND/OR（`--any`）、`--field` 字段过滤、`--json` 输出 hits（含 score），单关键词输出保持兼容。
+`report`（T-1572）：快照可读报告（md/html，HTML 单文件内联 CSS 无外链并全转义，fde.memory.report/v1）。
 """
 
 from __future__ import annotations
@@ -73,6 +74,7 @@ SIG_SCHEMA = "fde.memory.sig/v1"
 SIG_ALGORITHM = "HMAC-SHA256"
 REDACT_RULES_SCHEMA = "fde.redact.rules/v1"
 RULES_LIBRARY_ENV = "HIVE_FDE_REDACT_RULES"
+REPORT_SCHEMA = "fde.memory.report/v1"
 DIFF_FIELDS = ("glossary", "stakeholders", "compliance_redlines", "data_quirks", "history")
 SERIES_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -2285,6 +2287,194 @@ def export_text(data: dict) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# 快照报告（T-1572：md / html，fde.memory.report/v1）
+# --------------------------------------------------------------------------- #
+def _md_cell(value) -> str:
+    """Markdown 表格单元格转义：竖线转义、换行压成空格。"""
+    text = str(value).replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+    return text.replace("|", "\\|")
+
+
+def render_report_markdown(data: dict) -> str:
+    """把业务记忆快照渲染为 Markdown 报告（术语/干系人/红线/quirks/历史摘要）。"""
+    _check_snapshot_shape(data)
+    series = data.get("series", "")
+    lines = [f"# 业务记忆快照报告：{series}", "",
+             f"- schema: `{data.get('schema', '')}`",
+             f"- 报告 schema: `{REPORT_SCHEMA}`",
+             f"- 更新时间：{data.get('updated_at', '')}", ""]
+
+    glossary = data.get("glossary", [])
+    lines.append(f"## 业务术语（{len(glossary)}）")
+    lines.append("")
+    if not glossary:
+        lines.append("（暂无）")
+    else:
+        lines.append("| 术语 | 业务含义 |")
+        lines.append("|---|---|")
+        for item in glossary:
+            if isinstance(item, dict):
+                lines.append(f"| {_md_cell(item.get('term', ''))} | {_md_cell(item.get('meaning', ''))} |")
+    lines.append("")
+
+    stakeholders = data.get("stakeholders", [])
+    lines.append(f"## 干系人（{len(stakeholders)}）")
+    lines.append("")
+    if not stakeholders:
+        lines.append("（暂无）")
+    else:
+        lines.append("| 姓名 | 角色 |")
+        lines.append("|---|---|")
+        for item in stakeholders:
+            if isinstance(item, dict):
+                lines.append(f"| {_md_cell(item.get('name', ''))} | {_md_cell(item.get('role', ''))} |")
+    lines.append("")
+
+    redlines = data.get("compliance_redlines", [])
+    lines.append(f"## 合规红线（{len(redlines)}）")
+    lines.append("")
+    if not redlines:
+        lines.append("（暂无）")
+    else:
+        lines.extend(f"- {x}" for x in redlines)
+    lines.append("")
+
+    quirks = data.get("data_quirks", [])
+    lines.append(f"## 数据 quirks（{len(quirks)}）")
+    lines.append("")
+    if not quirks:
+        lines.append("（暂无）")
+    else:
+        lines.extend(f"- {x}" for x in quirks)
+    lines.append("")
+
+    history = data.get("history", [])
+    lines.append(f"## 历史摘要（{len(history)}）")
+    lines.append("")
+    if not history:
+        lines.append("（暂无）")
+    else:
+        for item in history:
+            if isinstance(item, dict):
+                lines.append(f"- {item.get('date', '')}：{item.get('summary', '')}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_report_html(data: dict) -> str:
+    """把业务记忆快照渲染为单文件 HTML 报告（内联 CSS、无外链、全部转义）。"""
+    import html as _html
+
+    _check_snapshot_shape(data)
+    e = lambda v: _html.escape(str(v), quote=True)  # noqa: E731
+    series = data.get("series", "")
+
+    def _list_section(title: str, items: list) -> str:
+        if not items:
+            return f"<section><h2>{e(title)}（0）</h2><p class=\"muted\">（暂无）</p></section>"
+        lis = "".join(f"<li>{e(x)}</li>" for x in items)
+        return f"<section><h2>{e(title)}（{len(items)}）</h2><ul>{lis}</ul></section>"
+
+    gloss = data.get("glossary", [])
+    if gloss:
+        rows = "".join(
+            f"<tr><td>{e(item.get('term', ''))}</td><td>{e(item.get('meaning', ''))}</td></tr>"
+            for item in gloss if isinstance(item, dict)
+        )
+        gloss_html = (f"<section><h2>业务术语（{len(gloss)}）</h2>"
+                      f"<table><thead><tr><th>术语</th><th>业务含义</th></tr></thead>"
+                      f"<tbody>{rows}</tbody></table></section>")
+    else:
+        gloss_html = "<section><h2>业务术语（0）</h2><p class=\"muted\">（暂无）</p></section>"
+
+    st = data.get("stakeholders", [])
+    if st:
+        rows = "".join(
+            f"<tr><td>{e(item.get('name', ''))}</td><td>{e(item.get('role', ''))}</td></tr>"
+            for item in st if isinstance(item, dict)
+        )
+        st_html = (f"<section><h2>干系人（{len(st)}）</h2>"
+                   f"<table><thead><tr><th>姓名</th><th>角色</th></tr></thead>"
+                   f"<tbody>{rows}</tbody></table></section>")
+    else:
+        st_html = "<section><h2>干系人（0）</h2><p class=\"muted\">（暂无）</p></section>"
+
+    history = data.get("history", [])
+    if history:
+        lis = "".join(
+            f"<li>{e(item.get('date', ''))}：{e(item.get('summary', ''))}</li>"
+            for item in history if isinstance(item, dict)
+        )
+        hist_html = f"<section><h2>历史摘要（{len(history)}）</h2><ul>{lis}</ul></section>"
+    else:
+        hist_html = "<section><h2>历史摘要（0）</h2><p class=\"muted\">（暂无）</p></section>"
+
+    css = (
+        "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;"
+        "margin:24px;color:#222;line-height:1.6}"
+        "h1{font-size:22px}h2{font-size:17px;margin-top:20px}"
+        "table{border-collapse:collapse;width:100%}"
+        "th,td{border:1px solid #ddd;padding:6px 8px;text-align:left;vertical-align:top}"
+        "th{background:#f5f5f5}.muted{color:#888}ul{margin:6px 0 6px 20px}"
+    )
+    return (
+        "<!DOCTYPE html>\n"
+        "<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n"
+        f"<title>业务记忆快照报告：{e(series)}</title>\n"
+        f"<style>{css}</style>\n</head>\n<body>\n"
+        f"<h1>业务记忆快照报告：{e(series)}</h1>\n"
+        "<p class=\"meta\">"
+        f"schema: {e(data.get('schema', ''))} · 报告 schema: {e(REPORT_SCHEMA)} · "
+        f"更新时间：{e(data.get('updated_at', ''))}</p>\n"
+        f"{gloss_html}\n{st_html}\n"
+        + _list_section("合规红线", data.get("compliance_redlines", [])) + "\n"
+        + _list_section("数据 quirks", data.get("data_quirks", [])) + "\n"
+        + hist_html + "\n</body>\n</html>\n"
+    )
+
+
+def build_report(file, fmt: str = "md", redact_builtin=None, out=None) -> dict:
+    """读取快照 → 可选脱敏 → 渲染 md/html；--out 原子写文件。返回 fde.memory.report/v1 报告。"""
+    if fmt not in ("md", "html"):
+        raise FdeMemoryError(f"--format 只支持 md|html，收到 {fmt!r}")
+    src = Path(file)
+    data = load_snapshot(src)
+    builtin_names: list = []
+    if redact_builtin is not None:
+        rules = load_builtin_rules(redact_builtin)
+        builtin_names = [name for name, _re in rules]
+        data = redact_snapshot(data, rules)
+    content = render_report_html(data) if fmt == "html" else render_report_markdown(data)
+    content_bytes = content.encode("utf-8")
+    out_path = None
+    if out is not None:
+        out_path = Path(out)
+        if out_path.exists() and out_path.is_dir():
+            raise FdeMemoryError(f"报告输出路径是目录：{out_path}")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out_path.with_name(out_path.name + f".tmp.{os.getpid()}")
+        try:
+            tmp.write_bytes(content_bytes)
+            os.replace(tmp, out_path)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+    return {
+        "schema": REPORT_SCHEMA,
+        "series": data.get("series", ""),
+        "format": fmt,
+        "redact_builtin": builtin_names,
+        "out": str(out_path) if out_path is not None else None,
+        "bytes": len(content_bytes),
+        "sha256": _sha256_bytes(content_bytes),
+        "content": content,
+    }
+
+
+# --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
 def _print_report(report: dict, as_json: bool) -> None:
@@ -2357,6 +2547,15 @@ def main(argv: list[str] | None = None) -> int:
     p_from.add_argument("--into", default=None, help="merge 模式目标文件（缺省 discovery/<组>.memory.json）")
     p_from.add_argument("--hive-dir", default=None, dest="hive_dir", help="协调仓目录（按组名解析 discovery/<组>.md）")
     p_from.add_argument("--json", action="store_true", dest="as_json", help="merge 模式输出 JSON 报告")
+
+    p_report = sub.add_parser("report", help="生成快照可读报告（md/html，fde.memory.report/v1）")
+    p_report.add_argument("file")
+    p_report.add_argument("--format", choices=("md", "html"), default="md",
+                          help="输出格式：md（缺省）或 html（单文件内联 CSS 无外链）")
+    p_report.add_argument("--out", default=None, help="报告输出文件（缺省打印到 stdout）")
+    p_report.add_argument("--redact-builtin", default=None, dest="redact_builtin",
+                          help="渲染前启用内置脱敏规则（逗号分隔，如 phone_cn,email）")
+    p_report.add_argument("--json", action="store_true", dest="as_json")
 
     p_diff = sub.add_parser("diff", help="比较两份业务记忆快照（只读）")
     p_diff.add_argument("a")
@@ -2688,6 +2887,19 @@ def main(argv: list[str] | None = None) -> int:
                 raise FdeMemoryError(f"快照已存在：{out}（要覆盖请加 --force）")
             save_snapshot(out, draft)
             print(f"已生成草稿：{out}")
+            return 0
+        if args.cmd == "report":
+            report = build_report(args.file, fmt=args.format,
+                                  redact_builtin=args.redact_builtin, out=args.out)
+            if args.as_json:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            elif args.out:
+                print(
+                    f"已生成报告：{report['out']}（format={report['format']}，"
+                    f"{report['bytes']} 字节，schema={report['schema']}）"
+                )
+            else:
+                print(report["content"], end="" if report["content"].endswith("\n") else "\n")
             return 0
         if args.cmd == "diff":
             pa, pb = Path(args.a), Path(args.b)
