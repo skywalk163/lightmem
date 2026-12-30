@@ -54,6 +54,7 @@ CLI
 `bundle` / `bundle verify`（T-1575）：记忆离线交接包（快照+历史/规则+manifest）与完整性校验。
 `query --min-score N --limit N`（T-1576）：按命中分数阈值与条数收敛（JSON 增 total 与 limit）。
 `rules lint FILE`（T-1577）：脱敏规则库体检（fde.redact.rules.lint/v1，有 error exit 1，不改规则文件）。
+`scan <file>`（T-1578）：敏感扫描，返回命中规则/字段/脱敏片段（不输出原文），有命中 exit 1。
 """
 
 from __future__ import annotations
@@ -85,6 +86,8 @@ HISTORY_VERIFY_SCHEMA = "fde.memory.history.verify/v1"
 BUNDLE_SCHEMA = "fde.memory.bundle/v1"
 BUNDLE_VERIFY_SCHEMA = "fde.memory.bundle.verify/v1"
 RULES_LINT_SCHEMA = "fde.redact.rules.lint/v1"
+SCAN_SCHEMA = "fde.memory.scan/v1"
+SCAN_DEFAULT_BUILTIN = "phone_cn,email"
 DIFF_FIELDS = ("glossary", "stakeholders", "compliance_redlines", "data_quirks", "history")
 SERIES_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -766,6 +769,56 @@ def mask_snippet(text: str) -> str:
     if len(s) <= 4:
         return "*" * len(s)
     return s[:2] + "*" * (len(s) - 4) + s[-2:]
+
+
+def _scan_strings(value, path: str = ""):
+    """递归产出 (字段路径, 字符串值) 对（只产出字符串叶子）。"""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            here = f"{path}.{key}" if path else str(key)
+            yield from _scan_strings(child, here)
+        return
+    if isinstance(value, (list, tuple)):
+        for index, child in enumerate(value):
+            here = f"{path}[{index}]" if path else f"[{index}]"
+            yield from _scan_strings(child, here)
+        return
+    if isinstance(value, str):
+        yield path or "$", value
+
+
+def scan_snapshot(file, rules_file=None, builtin=None) -> dict:
+    """扫描快照敏感信息：返回命中规则/字段/脱敏片段（绝不输出原文）。
+
+    规则集：`--builtin` 指定内置子集；`--rules` 叠加自定义规则库；
+    两者都未给时缺省启用 `phone_cn,email`。有命中 ok=False（CLI exit 1）。
+    """
+    src = Path(file)
+    data = load_snapshot(src)
+    compiled: list = []
+    if builtin is not None:
+        compiled.extend(load_builtin_rules(builtin))
+    elif rules_file is None:
+        compiled.extend(load_builtin_rules(SCAN_DEFAULT_BUILTIN))
+    if rules_file is not None:
+        for item in load_rules_library(rules_file):
+            compiled.append((item["name"], re.compile(item["regex"])))
+    hits: list = []
+    for field, text in _scan_strings(data):
+        for rule_name, pattern in compiled:
+            for match in pattern.finditer(text):
+                hits.append({
+                    "rule": rule_name,
+                    "field": field,
+                    "snippet": mask_snippet(match.group(0)),
+                })
+    return {
+        "schema": SCAN_SCHEMA,
+        "file": str(src),
+        "ok": not hits,
+        "count": len(hits),
+        "hits": hits,
+    }
 
 
 def rules_self_test(text, builtin=None, rules_file=None) -> dict:
@@ -3103,6 +3156,13 @@ def main(argv: list[str] | None = None) -> int:
                           help="历史目录（缺省 HIVE_FDE_MEMORY_HISTORY 或 ~/.hive/fde_memory_history）")
     p_bundle.add_argument("--json", action="store_true", dest="as_json")
 
+    p_scan = sub.add_parser("scan", help="敏感扫描：命中规则/字段/脱敏片段（不输出原文），有命中 exit 1")
+    p_scan.add_argument("file")
+    p_scan.add_argument("--rules", default=None, help="自定义规则库文件（fde.redact.rules/v1 或旧 redact-rules/v1）")
+    p_scan.add_argument("--builtin", action="append", default=None,
+                        help="内置规则子集（逗号分隔，如 phone_cn,email；缺省 phone_cn,email）")
+    p_scan.add_argument("--json", action="store_true", dest="as_json")
+
     args = parser.parse_args(argv)
 
     try:
@@ -3318,6 +3378,17 @@ def main(argv: list[str] | None = None) -> int:
             save_snapshot(out, draft)
             print(f"已生成草稿：{out}")
             return 0
+        if args.cmd == "scan":
+            report = scan_snapshot(args.file, rules_file=args.rules, builtin=args.builtin)
+            if args.as_json:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            elif report["ok"]:
+                print(f"[OK] 未发现敏感信息：{report['file']}（schema={report['schema']}）")
+            else:
+                print(f"[HIT] 发现 {report['count']} 处敏感信息：{report['file']}（schema={report['schema']}）")
+                for hit in report["hits"]:
+                    print(f"  - {hit['field']} [{hit['rule']}] {hit['snippet']}")
+            return 0 if report["ok"] else 1
         if args.cmd == "report":
             report = build_report(args.file, fmt=args.format,
                                   redact_builtin=args.redact_builtin, out=args.out)
