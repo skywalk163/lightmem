@@ -53,6 +53,7 @@ CLI
 `history verify <组>`（T-1574）：遍历历史快照及 .sig.json 批量验签（fde.memory.history.verify/v1）。
 `bundle` / `bundle verify`（T-1575）：记忆离线交接包（快照+历史/规则+manifest）与完整性校验。
 `query --min-score N --limit N`（T-1576）：按命中分数阈值与条数收敛（JSON 增 total 与 limit）。
+`rules lint FILE`（T-1577）：脱敏规则库体检（fde.redact.rules.lint/v1，有 error exit 1，不改规则文件）。
 """
 
 from __future__ import annotations
@@ -83,6 +84,7 @@ REPORT_SCHEMA = "fde.memory.report/v1"
 HISTORY_VERIFY_SCHEMA = "fde.memory.history.verify/v1"
 BUNDLE_SCHEMA = "fde.memory.bundle/v1"
 BUNDLE_VERIFY_SCHEMA = "fde.memory.bundle.verify/v1"
+RULES_LINT_SCHEMA = "fde.redact.rules.lint/v1"
 DIFF_FIELDS = ("glossary", "stakeholders", "compliance_redlines", "data_quirks", "history")
 SERIES_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -661,6 +663,101 @@ def rules_import(file, merge: bool = False, rules_out=None) -> dict:
         "names": [item["name"] for item in combined],
         "sha256": _sha256_bytes(content),
     }
+
+
+def rules_lint(file) -> dict:
+    """体检脱敏规则库：规则名/正则编译/替换串/重复等校验。
+
+    返回 `fde.redact.rules.lint/v1` `{schema, ok, errors, warnings}`；只读，不改规则文件。
+    文件不存在抛 FdeMemoryError（exit 2）；内容层面的问题都记入 errors 且 ok=False（exit 1）。
+    """
+    p = Path(file)
+    if not p.is_file():
+        raise FdeMemoryError(f"规则库文件不存在：{p}")
+    errors: list = []
+    warnings: list = []
+    try:
+        raw_text = p.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise FdeMemoryError(f"读取规则库文件失败：{p}（{exc}）") from exc
+    try:
+        data = json.loads(raw_text)
+    except ValueError as exc:
+        return {"schema": RULES_LINT_SCHEMA, "ok": False,
+                "errors": [f"规则库文件不是合法 JSON：{exc}"], "warnings": []}
+    if not isinstance(data, dict):
+        return {"schema": RULES_LINT_SCHEMA, "ok": False,
+                "errors": ["规则库顶层必须是 JSON 对象"], "warnings": []}
+    schema = data.get("schema")
+    if schema == REDACT_RULES_SCHEMA:
+        items = data.get("rules")
+        items_key = "rules"
+    elif schema == RULES_SCHEMA:
+        items = data.get("patterns")
+        items_key = "patterns"
+        warnings.append(f"使用旧 schema {RULES_SCHEMA!r}，建议迁移到 {REDACT_RULES_SCHEMA!r}")
+    else:
+        errors.append(
+            f"schema 必须是 {REDACT_RULES_SCHEMA!r}（或旧 {RULES_SCHEMA!r}），收到 {schema!r}"
+        )
+        items = data.get("rules") if "rules" in data else data.get("patterns")
+        items_key = "rules" if "rules" in data else "patterns"
+    if not isinstance(items, list):
+        errors.append(f"{items_key} 必须是数组")
+        items = []
+    seen: dict = {}
+    for index, item in enumerate(items):
+        where = f"{items_key}[{index}]"
+        if not isinstance(item, dict):
+            errors.append(f"{where} 必须是对象（含 name/description/regex）")
+            continue
+        name = item.get("name")
+        clean_name = None
+        if not isinstance(name, str) or not name.strip():
+            errors.append(f"{where}.name 不能为空")
+        else:
+            clean_name = name.strip()
+            if clean_name != name:
+                warnings.append(f"{where}.name 首尾含空白：{name!r}")
+            if any(ch.isspace() for ch in clean_name):
+                warnings.append(f"{where}.name 含空白字符：{clean_name!r}")
+            if clean_name in seen:
+                errors.append(
+                    f"重复规则名：{clean_name!r}（{where} 与 {items_key}[{seen[clean_name]}]）"
+                )
+            else:
+                seen[clean_name] = index
+        description = item.get("description", "")
+        if description is not None and not isinstance(description, str):
+            errors.append(f"{where}.description 必须是字符串")
+        elif isinstance(description, str) and not description.strip():
+            warnings.append(f"{where}.description 为空")
+        regex = item.get("regex")
+        compiled = None
+        if not isinstance(regex, str) or not regex:
+            errors.append(f"{where}.regex 不能为空")
+        else:
+            try:
+                compiled = re.compile(regex)
+            except re.error as exc:
+                errors.append(f"{where}.regex 无法编译（{clean_name or where}）：{exc}")
+            else:
+                if compiled.search(""):
+                    warnings.append(f"{where}.regex 可匹配空串（{clean_name or where}）")
+        for key in ("replacement", "replace"):
+            if key in item:
+                repl = item.get(key)
+                if not isinstance(repl, str):
+                    errors.append(f"{where}.{key}（替换串）必须是字符串")
+                elif compiled is not None:
+                    try:
+                        compiled.sub(repl, "sample")
+                    except re.error as exc:
+                        errors.append(f"{where}.{key}（替换串）无效（{clean_name or where}）：{exc}")
+        unknown = sorted(set(item) - {"name", "description", "regex", "replacement", "replace"})
+        if unknown:
+            warnings.append(f"{where} 含未知字段：{', '.join(unknown)}")
+    return {"schema": RULES_LINT_SCHEMA, "ok": not errors, "errors": errors, "warnings": warnings}
 
 
 def mask_snippet(text: str) -> str:
@@ -2935,6 +3032,10 @@ def main(argv: list[str] | None = None) -> int:
                                 help="规则库写入路径（缺省 HIVE_FDE_REDACT_RULES 或 ~/.hive/fde_redact_rules.json）")
     p_rules_import.add_argument("--json", action="store_true", dest="as_json")
 
+    p_rules_lint = rules_sub.add_parser("lint", help="规则库体检：规则名/正则编译/替换串/重复")
+    p_rules_lint.add_argument("file")
+    p_rules_lint.add_argument("--json", action="store_true", dest="as_json")
+
     p_rules_test = rules_sub.add_parser("test", help="试跑脱敏规则并输出每条命中数（片段脱敏前 2 后 2）")
     p_rules_test.add_argument("--text", required=True, help="待试跑文本")
     p_rules_test.add_argument("--builtin", action="append", default=None,
@@ -3421,6 +3522,18 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     print("  规则：" + ", ".join(report["names"]))
                 return 0
+            if args.rules_cmd == "lint":
+                report = rules_lint(args.file)
+                if args.as_json:
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
+                else:
+                    tag = "OK" if report["ok"] else "FAIL"
+                    print(f"[{tag}] 规则库体检：{args.file}（errors {len(report['errors'])}，warnings {len(report['warnings'])}）")
+                    for msg in report["errors"]:
+                        print(f"  ERROR: {msg}")
+                    for msg in report["warnings"]:
+                        print(f"  WARN: {msg}")
+                return 0 if report["ok"] else 1
             if args.rules_cmd == "test":
                 report = rules_self_test(args.text, builtin=args.builtin, rules_file=args.rules)
                 if args.as_json:
