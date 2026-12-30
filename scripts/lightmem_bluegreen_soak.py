@@ -66,9 +66,12 @@ WRITE_PREFIX = "t1324-soak-"
 KERNEL_OLD_VERSION = "v1-old"
 KERNEL_NEW_VERSION = "v2-new"
 
+# Windows 没有 SIGUSR1/SIGUSR2/SIGHUP/SIGQUIT：按平台可用信号构造集合，
+# 仅 POSIX 会在 preexec_fn 里用它做 pthread_sigmask 解屏蔽（见 _spawn 调用处）。
 _CHILD_UNBLOCK = {
-    signal.SIGTERM, signal.SIGUSR2, signal.SIGUSR1,
-    signal.SIGINT, signal.SIGHUP, signal.SIGQUIT,
+    getattr(signal, name)
+    for name in ("SIGTERM", "SIGUSR2", "SIGUSR1", "SIGINT", "SIGHUP", "SIGQUIT")
+    if hasattr(signal, name)
 }
 
 
