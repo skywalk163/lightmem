@@ -46,6 +46,7 @@ CLI
 `history prune/diff`（T-1513）：按保留数清理旧历史版本（默认 dry-run，--apply 才删）+ 比较两版历史快照。
 `merge <base> <theirs> --out FILE`（T-1514）：合并两份快照（列表按条目去重合并，标量冲突按 --prefer）。
 `sign` / `verify`（T-1515）：快照内容完整性签名与验签（fde.memory.sig/v1，HMAC-SHA256）。
+`rules export/import/test`（T-1516）：脱敏规则库导出（fde.redact.rules/v1）、导入校验去重与试跑（片段脱敏）。
 """
 
 from __future__ import annotations
@@ -69,6 +70,8 @@ SUMMARY_SCHEMA = "fde.memory.redact-summary/v1"
 BUILTIN_RULES_SCHEMA = "fde.memory.rules/v1"
 SIG_SCHEMA = "fde.memory.sig/v1"
 SIG_ALGORITHM = "HMAC-SHA256"
+REDACT_RULES_SCHEMA = "fde.redact.rules/v1"
+RULES_LIBRARY_ENV = "HIVE_FDE_REDACT_RULES"
 DIFF_FIELDS = ("glossary", "stakeholders", "compliance_redlines", "data_quirks", "history")
 SERIES_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -477,6 +480,222 @@ def load_builtin_rules(names) -> list:
             f"未知内置规则：{', '.join(unknown)}（可选：{', '.join(item['name'] for item in _BUILTIN_REDACT_RULES)}）"
         )
     return [(name, re.compile(known[name]["regex"])) for name in wanted]
+
+
+# --------------------------------------------------------------------------- #
+# 脱敏规则库导入导出与试跑（T-1516）
+#
+#   * 规则库文件 schema：`fde.redact.rules/v1` → `{"schema","rules":[{"name","description","regex"}]}`；
+#   * 自定义规则库缺省路径：`HIVE_FDE_REDACT_RULES` 或 `~/.hive/fde_redact_rules.json`
+#     （`rules import` 缺省写这里 / `--rules-out` 覆盖；`rules export` 从这里读自定义规则并叠加内置）；
+#   * `rules test` 命中片段一律脱敏为「前 2 后 2」（长度 <=4 全掩码），输出绝不回显原文敏感串。
+# --------------------------------------------------------------------------- #
+def default_rules_library_path() -> Path:
+    """自定义脱敏规则库路径：`HIVE_FDE_REDACT_RULES` 或 `~/.hive/fde_redact_rules.json`。"""
+    raw = os.environ.get(RULES_LIBRARY_ENV, "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".hive" / "fde_redact_rules.json"
+
+
+def _normalize_rule_items(items) -> tuple:
+    """校验规则数组并去重（同名保留首个）。返回 `(规则列表, 重复跳过数)`。"""
+    if not isinstance(items, list):
+        raise FdeMemoryError("规则库 rules 必须是数组")
+    out: list = []
+    seen: set = set()
+    duplicates = 0
+    for index, item in enumerate(items):
+        where = f"rules[{index}]"
+        if not isinstance(item, dict):
+            raise FdeMemoryError(f"{where} 必须是对象（含 name/description/regex）")
+        name = item.get("name")
+        regex = item.get("regex")
+        description = item.get("description", "")
+        if not isinstance(name, str) or not name.strip():
+            raise FdeMemoryError(f"{where}.name 不能为空")
+        if not isinstance(regex, str) or not regex:
+            raise FdeMemoryError(f"{where}.regex 不能为空")
+        if description is not None and not isinstance(description, str):
+            raise FdeMemoryError(f"{where}.description 必须是字符串")
+        try:
+            re.compile(regex)
+        except re.error as exc:
+            raise FdeMemoryError(f"{where}.regex 无法编译（{name.strip()}）：{exc}") from exc
+        clean_name = name.strip()
+        if clean_name in seen:
+            duplicates += 1
+            continue
+        seen.add(clean_name)
+        out.append({
+            "name": clean_name,
+            "description": (description or "").strip(),
+            "regex": regex,
+        })
+    return out, duplicates
+
+
+def _read_rules_library(path) -> tuple:
+    """读取规则库文件（`fde.redact.rules/v1`；兼容旧 `fde.memory.redact-rules/v1` 的 patterns）。
+
+    返回 `(规则列表, 文件内重复跳过数)`；缺文件/坏 JSON/坏 schema/坏 regex 抛 FdeMemoryError。
+    """
+    p = Path(path)
+    if not p.is_file():
+        raise FdeMemoryError(f"规则库文件不存在：{p}")
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise FdeMemoryError(f"规则库文件不是合法 JSON：{p}（{exc}）") from exc
+    if not isinstance(data, dict):
+        raise FdeMemoryError("规则库文件顶层必须是 JSON 对象")
+    schema = data.get("schema")
+    if schema == REDACT_RULES_SCHEMA:
+        raw_items = data.get("rules")
+    elif schema == RULES_SCHEMA:
+        raw_items = data.get("patterns")
+    else:
+        raise FdeMemoryError(
+            f"规则库文件 schema 必须是 {REDACT_RULES_SCHEMA!r}（或旧 {RULES_SCHEMA!r}），收到 {schema!r}"
+        )
+    return _normalize_rule_items(raw_items)
+
+
+def load_rules_library(path) -> list:
+    """读取并校验规则库文件，返回 `[{"name","description","regex"}]`（同名已去重）。"""
+    rules, _dups = _read_rules_library(path)
+    return rules
+
+
+def _write_json_atomic(target: Path, payload: dict) -> bytes:
+    if target.exists() and target.is_dir():
+        raise FdeMemoryError(f"目标路径是目录：{target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    content = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    tmp = target.with_name(target.name + f".tmp.{os.getpid()}")
+    try:
+        tmp.write_bytes(content)
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return content
+
+
+def rules_export(out_file, library_path=None) -> dict:
+    """导出内置 + 自定义规则为 `fde.redact.rules/v1` JSON（内置在前，自定义同名去重）。"""
+    rules = builtin_redact_patterns()
+    names = {item["name"] for item in rules}
+    lib = Path(library_path) if library_path else default_rules_library_path()
+    if lib.exists():
+        for item in load_rules_library(lib):
+            if item["name"] in names:
+                continue
+            rules.append(item)
+            names.add(item["name"])
+    payload = {"schema": REDACT_RULES_SCHEMA, "rules": rules}
+    target = Path(out_file)
+    content = _write_json_atomic(target, payload)
+    return {
+        "path": str(target),
+        "schema": REDACT_RULES_SCHEMA,
+        "count": len(rules),
+        "names": [item["name"] for item in rules],
+        "sha256": _sha256_bytes(content),
+    }
+
+
+def rules_import(file, merge: bool = False, rules_out=None) -> dict:
+    """导入规则库文件并写入自定义规则库路径（缺省 `~/.hive/fde_redact_rules.json`）。
+
+    缺省只写导入规则（覆盖目标库）；`--merge` 先放内置规则、再保留目标库既有规则，最后追加
+    导入的新规则（同名去重：已存在则跳过并计入 skipped）。
+    """
+    imported, inner_dups = _read_rules_library(file)
+    target = Path(rules_out) if rules_out else default_rules_library_path()
+    combined: list = []
+    names: set = set()
+    skipped = inner_dups
+    if merge:
+        for item in builtin_redact_patterns():
+            combined.append(item)
+            names.add(item["name"])
+        if target.exists():
+            existing, _existing_dups = _read_rules_library(target)
+            for item in existing:
+                if item["name"] in names:
+                    continue
+                combined.append(item)
+                names.add(item["name"])
+    added = 0
+    for item in imported:
+        if item["name"] in names:
+            skipped += 1
+            continue
+        combined.append(item)
+        names.add(item["name"])
+        added += 1
+    payload = {"schema": REDACT_RULES_SCHEMA, "rules": combined}
+    content = _write_json_atomic(target, payload)
+    return {
+        "path": str(target),
+        "schema": REDACT_RULES_SCHEMA,
+        "merge": bool(merge),
+        "imported": added,
+        "skipped": skipped,
+        "total": len(combined),
+        "names": [item["name"] for item in combined],
+        "sha256": _sha256_bytes(content),
+    }
+
+
+def mask_snippet(text: str) -> str:
+    """命中片段脱敏显示：前 2 后 2，中间打星；长度 <=4 全掩码。"""
+    s = str(text)
+    if len(s) <= 4:
+        return "*" * len(s)
+    return s[:2] + "*" * (len(s) - 4) + s[-2:]
+
+
+def rules_self_test(text, builtin=None, rules_file=None) -> dict:
+    """试跑脱敏规则：返回每条规则命中数与脱敏片段（不回显原文敏感串）。
+
+    规则集：给了 `--builtin` 用该子集，否则 --rules 缺省时用全部内置规则；
+    给了 `--rules` 再叠加该文件规则（`fde.redact.rules/v1` 或旧 `fde.memory.redact-rules/v1`）。
+    """
+    if not isinstance(text, str) or text == "":
+        raise FdeMemoryError("--text 不能为空")
+    items: list = []
+    if builtin is not None:
+        builtin_map = {item["name"]: item for item in _BUILTIN_REDACT_RULES}
+        for name, _compiled in load_builtin_rules(builtin):
+            items.append(builtin_map[name])
+    elif rules_file is None:
+        items.extend(builtin_redact_patterns())
+    if rules_file is not None:
+        seen = {item["name"] for item in items}
+        for item in load_rules_library(rules_file):
+            if item["name"] in seen:
+                continue
+            items.append(item)
+            seen.add(item["name"])
+
+    rows: list = []
+    total = 0
+    for item in items:
+        pattern = re.compile(item["regex"])
+        hits = [mask_snippet(m.group(0)) for m in pattern.finditer(text)]
+        total += len(hits)
+        rows.append({
+            "name": item["name"],
+            "description": item.get("description", ""),
+            "count": len(hits),
+            "hits": hits,
+        })
+    return {"text_length": len(text), "total_hits": total, "rules": rows}
 
 
 def _find_rule_leaks(data, rules, path: str = "") -> list:
@@ -2104,10 +2323,30 @@ def main(argv: list[str] | None = None) -> int:
     p_red.add_argument("--json", action="store_true", dest="as_json", help="只输出脱敏命中统计 JSON")
     p_red.add_argument("--force", action="store_true", help="副本已存在时覆盖")
 
-    p_rules = sub.add_parser("rules", help="内置脱敏规则库：list")
+    p_rules = sub.add_parser("rules", help="内置脱敏规则库：list / export / import / test")
     rules_sub = p_rules.add_subparsers(dest="rules_cmd", required=True)
     p_rules_list = rules_sub.add_parser("list", help="列出内置脱敏规则")
     p_rules_list.add_argument("--json", action="store_true", dest="as_json")
+
+    p_rules_export = rules_sub.add_parser("export", help="导出内置 + 自定义规则库（fde.redact.rules/v1）")
+    p_rules_export.add_argument("--out", required=True, help="导出文件路径")
+    p_rules_export.add_argument("--library", default=None,
+                                help="自定义规则库文件（缺省 HIVE_FDE_REDACT_RULES 或 ~/.hive/fde_redact_rules.json）")
+    p_rules_export.add_argument("--json", action="store_true", dest="as_json")
+
+    p_rules_import = rules_sub.add_parser("import", help="导入规则库文件（校验 name/regex 并去重）")
+    p_rules_import.add_argument("file")
+    p_rules_import.add_argument("--merge", action="store_true", help="与内置规则合并后写入（缺省只写导入规则）")
+    p_rules_import.add_argument("--rules-out", default=None, dest="rules_out",
+                                help="规则库写入路径（缺省 HIVE_FDE_REDACT_RULES 或 ~/.hive/fde_redact_rules.json）")
+    p_rules_import.add_argument("--json", action="store_true", dest="as_json")
+
+    p_rules_test = rules_sub.add_parser("test", help="试跑脱敏规则并输出每条命中数（片段脱敏前 2 后 2）")
+    p_rules_test.add_argument("--text", required=True, help="待试跑文本")
+    p_rules_test.add_argument("--builtin", action="append", default=None,
+                              help="启用内置规则（逗号分隔，如 phone_cn,email；缺省全部内置）")
+    p_rules_test.add_argument("--rules", default=None, help="自定义规则库文件（fde.redact.rules/v1 或旧 redact-rules/v1）")
+    p_rules_test.add_argument("--json", action="store_true", dest="as_json")
     p_pub = sub.add_parser("publish", help="把快照原子发布到业务视图目录 <dir>/<series>.memory.json")
     p_pub.add_argument("file")
     p_pub.add_argument("--to", required=True, dest="to_dir", help="业务视图目录（必须已存在且是目录）")
@@ -2473,15 +2712,50 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  - 规则 {rule_name}：{count}")
             return 0
         if args.cmd == "rules":
-            rules = builtin_redact_patterns()
-            if args.as_json:
-                print(json.dumps({"schema": BUILTIN_RULES_SCHEMA, "rules": rules},
-                                 ensure_ascii=False, indent=2))
-            else:
-                for item in rules:
-                    print(f"{item['name']}  —  {item['description']}")
-                    print(f"  regex: {item['regex']}")
-            return 0
+            if args.rules_cmd == "list":
+                rules = builtin_redact_patterns()
+                if args.as_json:
+                    print(json.dumps({"schema": BUILTIN_RULES_SCHEMA, "rules": rules},
+                                     ensure_ascii=False, indent=2))
+                else:
+                    for item in rules:
+                        print(f"{item['name']}  —  {item['description']}")
+                        print(f"  regex: {item['regex']}")
+                return 0
+            if args.rules_cmd == "export":
+                report = rules_export(args.out, library_path=args.library)
+                if args.as_json:
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
+                else:
+                    print(
+                        f"已导出规则库：{report['path']}（{report['count']} 条，"
+                        f"schema={report['schema']}，sha256={report['sha256']}）"
+                    )
+                    print("  规则：" + ", ".join(report["names"]))
+                return 0
+            if args.rules_cmd == "import":
+                report = rules_import(args.file, merge=bool(args.merge), rules_out=args.rules_out)
+                if args.as_json:
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
+                else:
+                    mode = "与内置合并" if report["merge"] else "仅导入规则"
+                    print(
+                        f"已导入规则库：{report['path']}（{mode}；新增 {report['imported']} 条，"
+                        f"去重跳过 {report['skipped']} 条，共 {report['total']} 条）"
+                    )
+                    print("  规则：" + ", ".join(report["names"]))
+                return 0
+            if args.rules_cmd == "test":
+                report = rules_self_test(args.text, builtin=args.builtin, rules_file=args.rules)
+                if args.as_json:
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
+                else:
+                    print(f"规则试跑：文本长度 {report['text_length']}，共命中 {report['total_hits']} 处")
+                    for row in report["rules"]:
+                        extra = ("  命中片段：" + ", ".join(row["hits"])) if row["hits"] else ""
+                        print(f"  {row['name']}  count={row['count']}{extra}")
+                return 0
+            return 2
         if args.cmd == "publish":
             try:
                 report = publish_snapshot(
