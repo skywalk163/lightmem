@@ -225,6 +225,68 @@ python scripts/fde_memory.py diff \
   examples/fde-memory/internal-light.v05.memory.json --json
 ```
 
+## v0.6 用法演示（report / diff 报告 / history verify / bundle / query 边界 / rules lint / scan）
+
+> 全部离线、纯本地文件（历史目录、规则库、签名密钥、离线包都用临时目录与临时假密钥），下面的路径与内容都是虚构示意，不写真实客户数据。
+
+### report：快照可读报告（md / html，fde.memory.report/v1）
+
+```sh
+python scripts/fde_memory.py report examples/fde-memory/internal-light.v06.memory.json --format md
+python scripts/fde_memory.py report examples/fde-memory/internal-light.v06.memory.json --format html \
+  --redact-builtin phone_cn,email --out /tmp/demo/internal-light.report.html --json
+```
+
+### diff 报告：v05 → v06 样例对比（--format md|html，--out）
+
+```sh
+python scripts/fde_memory.py diff \
+  examples/fde-memory/internal-light.v05.memory.json \
+  examples/fde-memory/internal-light.v06.memory.json --format html --out /tmp/demo/diff.report.html
+python scripts/fde_memory.py diff \
+  examples/fde-memory/internal-light.v05.memory.json \
+  examples/fde-memory/internal-light.v06.memory.json --json
+```
+
+### history verify：历史快照批量验签（fde.memory.history.verify/v1）
+
+```sh
+python scripts/fde_memory.py history save examples/fde-memory/internal-light.v06.memory.json --history-dir /tmp/fde-history --json
+python scripts/fde_memory.py history verify internal-light --history-dir /tmp/fde-history --json
+python scripts/fde_memory.py history verify internal-light --history-dir /tmp/fde-history --key-file /tmp/demo-hmac.key --json
+```
+
+### bundle / bundle verify：记忆离线包（manifest.json 校验）
+
+```sh
+python scripts/fde_memory.py bundle examples/fde-memory/internal-light.v06.memory.json \
+  --history-group internal-light --out /tmp/demo/internal-light.bundle.zip --json
+python scripts/fde_memory.py bundle verify /tmp/demo/internal-light.bundle.zip --json
+```
+
+### query：--min-score / --limit 检索边界
+
+```sh
+python scripts/fde_memory.py query 快照 --any --file examples/fde-memory/internal-light.v06.memory.json \
+  --min-score 1 --limit 3 --json
+```
+
+### rules lint：规则库体检（fde.redact.rules.lint/v1）
+
+```sh
+python scripts/fde_memory.py rules export --out /tmp/demo/rules.export.json --json
+python scripts/fde_memory.py rules lint /tmp/demo/rules.export.json --json
+```
+
+### scan：敏感扫描（fde.memory.scan/v1，命中片段脱敏）
+
+```sh
+python scripts/fde_memory.py scan examples/fde-memory/internal-light.v06.memory.json --json
+# 有命中时 exit 1；命中片段脱敏（前 2 后 2），绝不输出原文
+printf '{"schema":"fde.memory/v1","series":"tmp-demo","updated_at":"2026-12-30T09:00:00+08:00","glossary":[{"term":"联系人","meaning":"手机 13900001111"}],"stakeholders":[],"compliance_redlines":[],"data_quirks":[],"history":[]}' > /tmp/demo/sensitive.memory.json
+python scripts/fde_memory.py scan /tmp/demo/sensitive.memory.json --builtin phone_cn,email --json
+```
+
 ## 注意
 
 - 样例组名 `internal-light` 与文件名一致（`check` 会校验），改文件名时同步改 `series`。

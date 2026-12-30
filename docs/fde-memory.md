@@ -390,3 +390,99 @@ python scripts/fde_memory.py query 负责人 --field stakeholder --file discover
 - **默认行为不变**：`history prune/diff`、`merge`、`sign/verify`、`rules export/import/test` 均为新增子命令/参数；`query` 单关键词输出不变；`publish` / `check` 不强制签名。
 - **离线、不外发**：所有命令只读写本地文件；签名密钥由调用方以本地文件提供（示例与测试只用临时生成的假密钥，不写入真实密钥）；规则库与历史目录缺省都在 `~/.hive/` 下，不写入仓库默认路径。
 - **不写真实敏感数据**：测试与样例一律使用虚构假号/假邮箱；`rules test` 的命中片段默认脱敏显示，`--json` 同样只输出脱敏片段。
+## 9. v0.6 新增能力（T-1572 ~ T-1579）
+
+v0.6 同样不改 `fde.memory/v1` 快照契约、**默认行为不变**（不加新参数时既有命令输出与 v0.5 一致）；全部命令**离线**运行、**不外发**（只读写本地文件，不联网、不连 LightMem 服务）。
+
+### 9.1 `report <file>`：快照可读报告（md / html，`fde.memory.report/v1`）
+
+- 用法：
+
+```sh
+python scripts/fde_memory.py report discovery/fde-v02.memory.json --format md
+python scripts/fde_memory.py report discovery/fde-v02.memory.json --format html --out /tmp/fde-v02.report.html --json
+python scripts/fde_memory.py report discovery/fde-v02.memory.json --format html --redact-builtin phone_cn,email --out /tmp/fde-v02.report.html
+```
+
+- `report <file> [--format md|html] [--out FILE] [--redact-builtin phone_cn,email] [--json]` 输出业务术语 / 干系人 / 合规红线 / 数据 quirks / 历史摘要五类内容，报告 schema 为 `fde.memory.report/v1`。
+- 缺省输出 Markdown 到 stdout；`--format html` 为**单文件** HTML，CSS 内联 `<style>`，**无外链**（无 http(s)/link/src/href），所有动态文本全转义（`html.escape`）；`--out FILE` 原子写文件；`--json` 输出 `{schema,series,format,redact_builtin,out,bytes,sha256,content}`。
+- `--redact-builtin` 复用内置脱敏规则先脱敏再渲染；未知规则名或坏快照（缺文件 / 坏 JSON / schema 不对）`拒绝：…` **exit 2**。
+
+### 9.2 `diff --format md|html [--out FILE]`：差异报告
+
+- 用法：
+
+```sh
+python scripts/fde_memory.py diff a.memory.json b.memory.json --format md
+python scripts/fde_memory.py diff a.memory.json b.memory.json --format html --out /tmp/diff.report.html
+python scripts/fde_memory.py diff a.memory.json b.memory.json --json
+```
+
+- 复用既有 diff 语义（`fde.memory.diff/v1` 的 added / removed / changed）输出新增 / 删除 / 修改报告；缺省 md 到 stdout，`--format html` 单文件内联 CSS、无外链、全部转义，完全无差异显示「无变化」。
+- `--out FILE` 写报告文件；`--json` **既有 JSON 字段兼容**（`schema` / `a` / `b` / 五字段各含 `added` / `removed` / `changed`）；坏输入 `拒绝：…` **exit 2**。
+
+### 9.3 `history verify <组>`：历史快照批量验签（`fde.memory.history.verify/v1`）
+
+- 用法：
+
+```sh
+python scripts/fde_memory.py history verify fde-v02 --history-dir /tmp/fde-history --json
+python scripts/fde_memory.py history verify fde-v02 --history-dir /tmp/fde-history --key-file /secure/hmac.key --json
+```
+
+- 遍历某系列全部历史快照及对应 `.sig.json`（`<快照名>.json.sig.json`），输出 `fde.memory.history.verify/v1` `{schema,series,ok,checked,items:[{ts,ok,sha_ok,mac_checked,mac_ok,reason}]}`。
+- 给了 `--key-file` 时：缺签名 / sha256 不一致 / mac 不一致 → 该项 `ok=false` 且 **exit 1**；不给 key 时只校验已有签名的 sha256（`mac_checked=false`、`mac_ok=null`），缺签名不强制失败；无历史组如实**空态**（`ok=true`、`checked=0`、`items=[]`，exit 0）；坏历史目录 exit 2。
+
+### 9.4 `bundle` / `bundle verify`：记忆离线包（`fde.memory.bundle/v1`）
+
+- 用法：
+
+```sh
+python scripts/fde_memory.py bundle discovery/fde-v02.memory.json \
+  --history-group fde-v02 --rules /tmp/demo/rules.json --out /tmp/fde-v02.bundle.zip --json
+python scripts/fde_memory.py bundle verify /tmp/fde-v02.bundle.zip --json
+```
+
+- `bundle <file> [--history-group G] [--rules FILE] [--out zip] [--history-dir DIR] [--json]` 打包 `snapshot.json`（同目录有签名则带 `snapshot.json.sig.json`）+ 可选历史 `history/*.json` 与签名 + 可选 `rules.json` + `manifest.json`（每文件 `path`/`sha256`/`size`），schema `fde.memory.bundle/v1`。
+- `bundle verify <zip>` 校验 manifest：缺文件 / 大小或 sha256 不符 / 多出未登记文件 → `ok=false` **exit 1**；坏 zip / 坏规则库 / 坏快照 `拒绝：…` exit 2；**不写任何密钥**（包内不含 key 文件）。
+
+### 9.5 `query --min-score N --limit N`：检索阈值与条数
+
+- 用法：
+
+```sh
+python scripts/fde_memory.py query 对账 --any --file discovery/fde-v02.memory.json --min-score 2 --limit 3 --json
+```
+
+- `--min-score N`（缺省 1）只保留 `score >= N` 的命中；`--limit N`（缺省不限）最多返回 N 条；结果先按 score 降序，再筛阈值，再截断。
+- 显式给边界参数时 `fde.memory.query/v1` JSON 增 `total`（筛阈值后、截断前总数）与 `limit`（未给为 `null`）；默认调用保持既有 AND / `--any` / `--field` 与 JSON 形状兼容；负值/非整数 `拒绝：…` **exit 2**。
+
+### 9.6 `rules lint FILE`：规则库体检（`fde.redact.rules.lint/v1`）
+
+- 用法：
+
+```sh
+python scripts/fde_memory.py rules lint /tmp/demo/rules.json --json
+```
+
+- 校验规则名（非空）、正则编译、替换串（`replacement` / `replace` 必须为字符串且可代入）、重复名；兼容旧 schema `fde.memory.redact-rules/v1`（给 warning）；输出 `fde.redact.rules.lint/v1` `{schema,ok,errors,warnings}`。
+- 有 error → `ok=false` **exit 1**（坏 JSON 同样出报告 exit 1）；缺 description / regex 可匹配空串 / 未知字段记 warning；文件不存在 `拒绝：…` exit 2；**不改规则文件**。
+
+### 9.7 `scan <file>`：敏感扫描（`fde.memory.scan/v1`）
+
+- 用法：
+
+```sh
+python scripts/fde_memory.py scan discovery/fde-v02.memory.json --json
+python scripts/fde_memory.py scan discovery/fde-v02.memory.json --builtin phone_cn,email --rules /tmp/demo/rules.json --json
+```
+
+- 按规则扫描快照字符串字段，返回 `fde.memory.scan/v1` `{schema,file,ok,count,hits:[{rule,field,snippet}]}`；`snippet` 为**脱敏片段**（前 2 后 2，长度 <=4 全掩码），**绝不输出原文**。
+- 有命中 `ok=false` **exit 1**；无命中 **exit 0** 空列表 `hits=[]`；缺省规则 `phone_cn,email`，`--builtin` 取内置子集，`--rules` 叠加自定义规则库；坏规则 / 坏快照 `拒绝：…` exit 2。
+
+### 9.8 v0.6 样例与边界
+
+- 样例：`examples/fde-memory/internal-light.v06.memory.json`（合法 `fde.memory/v1`，组 `internal-light`；与 v05 样例在五类内容上均形成 diff；复制为规范文件名后 `check --strict` 通过；全部为虚构数据、无内部信息）。
+- **默认行为不变**：`report` / `history verify` / `bundle` / `rules lint` / `scan` 为新增子命令；`diff` 不传 `--format` / `--out`、`query` 不传 `--min-score` / `--limit` 时输出与 v0.5 一致。
+- **离线、不外发**：所有命令只读写本地文件；离线包不写、不包含任何密钥；HTML 报告无外链。
+- **不写真实敏感数据**：测试与样例一律使用虚构假号/假邮箱；`scan` 命中片段脱敏展示，不替代人工复核。
