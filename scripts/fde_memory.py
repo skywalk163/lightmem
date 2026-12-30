@@ -51,6 +51,7 @@ CLI
 `report`（T-1572）：快照可读报告（md/html，HTML 单文件内联 CSS 无外链并全转义，fde.memory.report/v1）。
 `diff --format md|html [--out FILE]`（T-1573）：差异报告 md/html（复用既有 diff 语义，HTML 内联无外链全转义）。
 `history verify <组>`（T-1574）：遍历历史快照及 .sig.json 批量验签（fde.memory.history.verify/v1）。
+`bundle` / `bundle verify`（T-1575）：记忆离线交接包（快照+历史/规则+manifest）与完整性校验。
 """
 
 from __future__ import annotations
@@ -61,6 +62,7 @@ import datetime as dt
 import hashlib
 import hmac
 import json
+import zipfile
 import os
 import re
 import sys
@@ -78,6 +80,8 @@ REDACT_RULES_SCHEMA = "fde.redact.rules/v1"
 RULES_LIBRARY_ENV = "HIVE_FDE_REDACT_RULES"
 REPORT_SCHEMA = "fde.memory.report/v1"
 HISTORY_VERIFY_SCHEMA = "fde.memory.history.verify/v1"
+BUNDLE_SCHEMA = "fde.memory.bundle/v1"
+BUNDLE_VERIFY_SCHEMA = "fde.memory.bundle.verify/v1"
 DIFF_FIELDS = ("glossary", "stakeholders", "compliance_redlines", "data_quirks", "history")
 SERIES_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -2331,6 +2335,148 @@ def history_verify(series, key_file=None, history_dir=None) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# 记忆离线包（T-1575：bundle / bundle verify）
+# --------------------------------------------------------------------------- #
+def default_bundle_path(file) -> Path:
+    """`<file>` → `<file>.bundle.zip`（与快照同目录）。"""
+    return Path(str(file) + ".bundle.zip")
+
+
+def bundle_snapshot(file, history_group=None, rules=None, out=None, history_dir=None) -> dict:
+    """把快照 + 可选历史/规则 + manifest.json 打成 zip（不写任何密钥）。"""
+    src = Path(file)
+    data = load_snapshot(src)
+    files: dict = {"snapshot.json": src.read_bytes()}
+    snap_sig = default_sig_path(src)
+    if snap_sig.is_file():
+        files["snapshot.json.sig.json"] = snap_sig.read_bytes()
+    if history_group is not None:
+        series_dir = _history_dir_guards(history_dir, history_group)
+        for entry in _history_entries(series_dir):
+            snap_path = Path(entry["path"])
+            files[f"history/{entry['snap']}.json"] = snap_path.read_bytes()
+            sig_path = Path(str(snap_path) + ".sig.json")
+            if sig_path.is_file():
+                files[f"history/{entry['snap']}.json.sig.json"] = sig_path.read_bytes()
+    if rules is not None:
+        load_rules_library(rules)  # 坏规则库拒绝打包
+        files["rules.json"] = Path(rules).read_bytes()
+    file_rows = [
+        {"path": name, "sha256": _sha256_bytes(content), "size": len(content)}
+        for name, content in sorted(files.items())
+    ]
+    manifest = {
+        "schema": BUNDLE_SCHEMA,
+        "series": data.get("series", ""),
+        "created_at": _now_iso(),
+        "history_group": history_group,
+        "files": file_rows,
+    }
+    manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    target = Path(out) if out is not None else default_bundle_path(src)
+    if target.exists() and target.is_dir():
+        raise FdeMemoryError(f"离线包输出路径是目录：{target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + f".tmp.{os.getpid()}")
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name in sorted(files):
+                zf.writestr(name, files[name])
+            zf.writestr("manifest.json", manifest_bytes)
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    raw = target.read_bytes()
+    return {
+        "schema": BUNDLE_SCHEMA,
+        "path": str(target),
+        "series": manifest["series"],
+        "history_group": history_group,
+        "rules": str(rules) if rules is not None else None,
+        "bytes": len(raw),
+        "sha256": _sha256_bytes(raw),
+        "files": file_rows,
+    }
+
+
+def bundle_verify(zip_file) -> dict:
+    """校验离线包 manifest：缺文件 / 内容大小或 sha256 不符 / 多出未登记文件 → ok=False。"""
+    target = Path(zip_file)
+    if not target.is_file():
+        raise FdeMemoryError(f"离线包不存在：{target}")
+    report = {
+        "schema": BUNDLE_VERIFY_SCHEMA,
+        "zip": str(target),
+        "ok": False,
+        "manifest_ok": False,
+        "checked": 0,
+        "missing": [],
+        "mismatched": [],
+        "extra": [],
+        "reason": "",
+    }
+    try:
+        with zipfile.ZipFile(target, "r") as zf:
+            names = [n for n in zf.namelist() if not n.endswith("/")]
+            if "manifest.json" not in names:
+                report["reason"] = "缺少 manifest.json"
+                return report
+            try:
+                manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+            except (ValueError, UnicodeDecodeError) as exc:
+                report["reason"] = f"manifest.json 不是合法 JSON：{exc}"
+                return report
+            if not isinstance(manifest, dict) or manifest.get("schema") != BUNDLE_SCHEMA:
+                report["reason"] = f"manifest schema 必须是 {BUNDLE_SCHEMA!r}"
+                return report
+            entries = manifest.get("files")
+            if not isinstance(entries, list):
+                report["reason"] = "manifest files 必须是数组"
+                return report
+            report["manifest_ok"] = True
+            listed = []
+            for index, item in enumerate(entries):
+                if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                    report["reason"] = f"manifest files[{index}] 结构不合法"
+                    report["manifest_ok"] = False
+                    return report
+                listed.append(item)
+            listed_names = {item["path"] for item in listed}
+            report["checked"] = len(listed)
+            for item in listed:
+                name = item["path"]
+                if name not in names:
+                    report["missing"].append(name)
+                    continue
+                raw = zf.read(name)
+                if len(raw) != item.get("size") or _sha256_bytes(raw) != item.get("sha256"):
+                    report["mismatched"].append(name)
+            report["extra"] = sorted(set(names) - listed_names - {"manifest.json"})
+    except zipfile.BadZipFile as exc:
+        raise FdeMemoryError(f"离线包不是合法 zip：{target}（{exc}）") from exc
+    report["ok"] = bool(
+        report["manifest_ok"]
+        and not report["missing"]
+        and not report["mismatched"]
+        and not report["extra"]
+    )
+    if not report["ok"] and not report["reason"]:
+        parts = []
+        if report["missing"]:
+            parts.append("缺文件：" + ", ".join(report["missing"]))
+        if report["mismatched"]:
+            parts.append("校验不符：" + ", ".join(report["mismatched"]))
+        if report["extra"]:
+            parts.append("未登记文件：" + ", ".join(report["extra"]))
+        report["reason"] = "；".join(parts)
+    return report
+
+
+# --------------------------------------------------------------------------- #
 # 导出
 # --------------------------------------------------------------------------- #
 def export_json(data: dict) -> str:
@@ -2818,6 +2964,16 @@ def main(argv: list[str] | None = None) -> int:
     p_hverify.add_argument("--history-dir", default=None, dest="history_dir")
     p_hverify.add_argument("--json", action="store_true", dest="as_json")
 
+    p_bundle = sub.add_parser("bundle", help="记忆离线包：打包快照+历史/规则+manifest，或 verify <zip> 校验")
+    p_bundle.add_argument("targets", nargs="+", help="<file> 打包；或 verify <zip> 校验")
+    p_bundle.add_argument("--history-group", default=None, dest="history_group",
+                          help="附带该组的历史快照与签名")
+    p_bundle.add_argument("--rules", default=None, help="附带脱敏规则库文件（需合法）")
+    p_bundle.add_argument("--out", default=None, help="输出 zip（缺省 <file>.bundle.zip）")
+    p_bundle.add_argument("--history-dir", default=None, dest="history_dir",
+                          help="历史目录（缺省 HIVE_FDE_MEMORY_HISTORY 或 ~/.hive/fde_memory_history）")
+    p_bundle.add_argument("--json", action="store_true", dest="as_json")
+
     args = parser.parse_args(argv)
 
     try:
@@ -3240,6 +3396,39 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[dry-run] 将发布：{report['path']}（{report['bytes']} 字节）")
             else:
                 print(f"已发布：{report['path']}（{report['bytes']} 字节，sha256={report['sha256']}）")
+            return 0
+        if args.cmd == "bundle":
+            targets = list(args.targets)
+            if targets and targets[0] == "verify":
+                if len(targets) != 2:
+                    raise FdeMemoryError("用法：bundle verify <zip> [--json]")
+                report = bundle_verify(targets[1])
+                if args.as_json:
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
+                elif report["ok"]:
+                    print(
+                        f"[OK] 离线包校验通过：{report['zip']}（已校验 {report['checked']} 个文件，"
+                        f"schema={report['schema']}）"
+                    )
+                else:
+                    print(f"[FAIL] 离线包校验失败：{report['zip']}（{report['reason']}）")
+                return 0 if report["ok"] else 1
+            if len(targets) != 1:
+                raise FdeMemoryError("用法：bundle <file> [--history-group G] [--rules FILE] [--out zip] [--json]")
+            report = bundle_snapshot(
+                targets[0],
+                history_group=args.history_group,
+                rules=args.rules,
+                out=args.out,
+                history_dir=args.history_dir,
+            )
+            if args.as_json:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"已生成离线包：{report['path']}（{report['bytes']} 字节，"
+                    f"{len(report['files'])} 个文件，sha256={report['sha256']}）"
+                )
             return 0
         if args.cmd == "history":
             if args.history_cmd == "save":
