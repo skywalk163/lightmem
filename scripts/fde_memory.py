@@ -47,6 +47,7 @@ CLI
 `merge <base> <theirs> --out FILE`（T-1514）：合并两份快照（列表按条目去重合并，标量冲突按 --prefer）。
 `sign` / `verify`（T-1515）：快照内容完整性签名与验签（fde.memory.sig/v1，HMAC-SHA256）。
 `rules export/import/test`（T-1516）：脱敏规则库导出（fde.redact.rules/v1）、导入校验去重与试跑（片段脱敏）。
+`query`（T-1517）：多关键词 AND/OR（`--any`）、`--field` 字段过滤、`--json` 输出 hits（含 score），单关键词输出保持兼容。
 """
 
 from __future__ import annotations
@@ -1638,6 +1639,84 @@ def query_snapshot(snapshot: dict, keyword) -> list:
     return matches
 
 
+# 多关键词 / 字段过滤检索（T-1517）：--field 取值 → 快照字段名
+QUERY_FIELD_ALIASES = {
+    "term": "glossary",
+    "stakeholder": "stakeholders",
+    "redline": "compliance_redlines",
+    "quirk": "data_quirks",
+    "history": "history",
+}
+
+
+def _query_item_view(field: str, item) -> tuple:
+    """返回 `(key, text, haystack)`：自然键 / 展示文本 / 大小写不敏感检索文本。"""
+    if field == "glossary" and isinstance(item, dict):
+        term = str(item.get("term", ""))
+        meaning = str(item.get("meaning", ""))
+        return term, f"{term}：{meaning}", f"{term} {meaning}"
+    if field == "stakeholders" and isinstance(item, dict):
+        name = str(item.get("name", ""))
+        role = str(item.get("role", ""))
+        return name, f"{name}（{role}）", f"{name} {role}"
+    if field == "history" and isinstance(item, dict):
+        day = str(item.get("date", ""))
+        summary = str(item.get("summary", ""))
+        return day, f"{day}：{summary}", f"{day} {summary}"
+    text = str(item)
+    return text, text, text
+
+
+def query_snapshot_adv(snapshot: dict, keywords, field: str | None = None,
+                       any_mode: bool = False) -> list:
+    """多关键词检索（只读）：缺省 AND（全部关键词命中），`any_mode=True` 为 OR（任一命中）。
+
+    `field` ∈ term|stakeholder|redline|quirk|history（也接受 schema 字段名）时限定单字段。
+    返回按 `(-score, 字段顺序, 原序)` 稳定排序的命中：
+    `[{"field","key","text","score"}]`，score = 各关键词在检索文本中出现次数之和（忽略大小写）。
+    """
+    _check_snapshot_shape(snapshot)
+    if isinstance(keywords, str):
+        keywords = [keywords]
+    if not isinstance(keywords, (list, tuple)) or not keywords:
+        raise FdeMemoryError("关键词不能为空")
+    needles: list = []
+    for kw in keywords:
+        if not isinstance(kw, str) or not kw.strip():
+            raise FdeMemoryError("关键词不能为空")
+        needles.append(kw.strip().lower())
+    if field is not None:
+        if field in QUERY_FIELD_ALIASES:
+            fields = [QUERY_FIELD_ALIASES[field]]
+        elif field in DIFF_FIELDS:
+            fields = [field]
+        else:
+            raise FdeMemoryError(
+                f"未知字段：{field!r}（可选：{'|'.join(QUERY_FIELD_ALIASES)}）"
+            )
+    else:
+        fields = list(DIFF_FIELDS)
+
+    ordered: list = []
+    for name in fields:
+        field_order = DIFF_FIELDS.index(name)
+        for index, item in enumerate(snapshot.get(name, [])):
+            key, text, haystack = _query_item_view(name, item)
+            low = haystack.lower()
+            counts = [low.count(needle) for needle in needles]
+            if any_mode:
+                matched = any(c > 0 for c in counts)
+            else:
+                matched = all(c > 0 for c in counts)
+            if not matched:
+                continue
+            score = sum(counts)
+            ordered.append(((-score, field_order, index),
+                            {"field": name, "key": key, "text": text, "score": score}))
+    ordered.sort(key=lambda pair: pair[0])
+    return [hit for _order, hit in ordered]
+
+
 def _default_snapshot_path() -> Path:
     """query 未给 --file 时：在 ./discovery 下自动找唯一一份 <组>.memory.json。"""
     d = Path("discovery")
@@ -2310,8 +2389,12 @@ def main(argv: list[str] | None = None) -> int:
     p_verify.add_argument("--json", action="store_true", dest="as_json")
 
     p_query = sub.add_parser("query", help="按关键词检索业务记忆（只读，空态 exit 0）")
-    p_query.add_argument("keyword")
+    p_query.add_argument("keyword", nargs="+", help="关键词（多个缺省 AND 全命中；单个保持既有输出）")
     p_query.add_argument("--file", default=None, dest="file", help="快照文件（缺省取 ./discovery 下唯一 <组>.memory.json）")
+    p_query.add_argument("--field", default=None, choices=list(QUERY_FIELD_ALIASES),
+                         help="只检索指定字段：term|stakeholder|redline|quirk|history")
+    p_query.add_argument("--any", action="store_true", dest="any_mode",
+                         help="多关键词任一命中（OR；缺省全部命中 AND）")
     p_query.add_argument("--json", action="store_true", dest="as_json")
 
     p_red = sub.add_parser("redact", help="输出脱敏副本（命中替换 [已脱敏]，默认不改原文件）")
@@ -2669,20 +2752,39 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "query":
             path = Path(args.file) if args.file else _default_snapshot_path()
             data = load_snapshot(path)
-            matches = query_snapshot(data, args.keyword)
+            keywords = list(args.keyword)
+            advanced = len(keywords) > 1 or bool(args.any_mode) or args.field is not None
+            if not advanced:
+                # 既有单关键词输出保持兼容（T-1437 断言：query 为字符串 + matches + count）
+                matches = query_snapshot(data, keywords[0])
+                report = {
+                    "schema": QUERY_SCHEMA,
+                    "query": keywords[0].strip(),
+                    "matches": matches,
+                    "count": len(matches),
+                }
+                if args.as_json:
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
+                elif not matches:
+                    print("无匹配")
+                else:
+                    for item in matches:
+                        print(f"[{item['field']}#{item['index']}] {item['text']}")
+                return 0
+            hits = query_snapshot_adv(data, keywords, field=args.field,
+                                      any_mode=bool(args.any_mode))
             report = {
                 "schema": QUERY_SCHEMA,
-                "query": args.keyword.strip(),
-                "matches": matches,
-                "count": len(matches),
+                "query": [kw.strip() for kw in keywords],
+                "hits": hits,
             }
             if args.as_json:
                 print(json.dumps(report, ensure_ascii=False, indent=2))
-            elif not matches:
+            elif not hits:
                 print("无匹配")
             else:
-                for item in matches:
-                    print(f"[{item['field']}#{item['index']}] {item['text']}")
+                for item in hits:
+                    print(f"[{item['field']}] {item['text']}（score={item['score']}）")
             return 0
         if args.cmd == "redact":
             custom_rules = load_redact_rules(args.rules) if args.rules else []
