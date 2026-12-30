@@ -52,6 +52,7 @@ CLI
 `diff --format md|html [--out FILE]`（T-1573）：差异报告 md/html（复用既有 diff 语义，HTML 内联无外链全转义）。
 `history verify <组>`（T-1574）：遍历历史快照及 .sig.json 批量验签（fde.memory.history.verify/v1）。
 `bundle` / `bundle verify`（T-1575）：记忆离线交接包（快照+历史/规则+manifest）与完整性校验。
+`query --min-score N --limit N`（T-1576）：按命中分数阈值与条数收敛（JSON 增 total 与 limit）。
 """
 
 from __future__ import annotations
@@ -1797,6 +1798,29 @@ def query_snapshot_adv(snapshot: dict, keywords, field: str | None = None,
     return [hit for _order, hit in ordered]
 
 
+def _parse_query_int(raw, name: str):
+    """解析 query 的 --min-score / --limit：必须是非负整数，否则 FdeMemoryError。"""
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        raise FdeMemoryError(f"{name} 必须是整数，收到 {raw!r}")
+    if value < 0:
+        raise FdeMemoryError(f"{name} 不能为负，收到 {raw!r}")
+    return value
+
+
+def _legacy_match_score(snapshot: dict, match: dict, needle: str) -> int:
+    """旧单关键词 match 的命中分数：该条目检索文本中 needle 出现次数。"""
+    field = match.get("field")
+    index = match.get("index")
+    try:
+        item = snapshot.get(field, [])[index]
+    except (KeyError, IndexError, TypeError):
+        return 1
+    _key, _text, haystack = _query_item_view(field, item)
+    return max(1, haystack.lower().count(needle.strip().lower()))
+
+
 def _default_snapshot_path() -> Path:
     """query 未给 --file 时：在 ./discovery 下自动找唯一一份 <组>.memory.json。"""
     d = Path("discovery")
@@ -2878,6 +2902,10 @@ def main(argv: list[str] | None = None) -> int:
                          help="只检索指定字段：term|stakeholder|redline|quirk|history")
     p_query.add_argument("--any", action="store_true", dest="any_mode",
                          help="多关键词任一命中（OR；缺省全部命中 AND）")
+    p_query.add_argument("--min-score", default=None, dest="min_score",
+                         help="只保留 score>=N 的命中（缺省 1；负值/非法 exit 2）")
+    p_query.add_argument("--limit", default=None,
+                         help="最多返回 N 条（缺省不限；负值/非法 exit 2）")
     p_query.add_argument("--json", action="store_true", dest="as_json")
 
     p_red = sub.add_parser("redact", help="输出脱敏副本（命中替换 [已脱敏]，默认不改原文件）")
@@ -3272,16 +3300,36 @@ def main(argv: list[str] | None = None) -> int:
             path = Path(args.file) if args.file else _default_snapshot_path()
             data = load_snapshot(path)
             keywords = list(args.keyword)
+            explicit_bounds = args.min_score is not None or args.limit is not None
+            min_score = (_parse_query_int(args.min_score, "--min-score")
+                         if args.min_score is not None else 1)
+            limit = (_parse_query_int(args.limit, "--limit")
+                     if args.limit is not None else None)
             advanced = len(keywords) > 1 or bool(args.any_mode) or args.field is not None
             if not advanced:
                 # 既有单关键词输出保持兼容（T-1437 断言：query 为字符串 + matches + count）
                 matches = query_snapshot(data, keywords[0])
+                total = len(matches)
+                if explicit_bounds:
+                    scored = [
+                        (match, _legacy_match_score(data, match, keywords[0]), order)
+                        for order, match in enumerate(matches)
+                    ]
+                    scored = [(m, sc) for m, sc, _o in sorted(
+                        scored, key=lambda row: (-row[1], row[2])) if sc >= min_score]
+                    total = len(scored)
+                    if limit is not None:
+                        scored = scored[:limit]
+                    matches = [m for m, _sc in scored]
                 report = {
                     "schema": QUERY_SCHEMA,
                     "query": keywords[0].strip(),
                     "matches": matches,
                     "count": len(matches),
                 }
+                if explicit_bounds:
+                    report["total"] = total
+                    report["limit"] = limit
                 if args.as_json:
                     print(json.dumps(report, ensure_ascii=False, indent=2))
                 elif not matches:
@@ -3292,11 +3340,18 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             hits = query_snapshot_adv(data, keywords, field=args.field,
                                       any_mode=bool(args.any_mode))
+            hits = [hit for hit in hits if hit["score"] >= min_score]
+            total = len(hits)
+            if limit is not None:
+                hits = hits[:limit]
             report = {
                 "schema": QUERY_SCHEMA,
                 "query": [kw.strip() for kw in keywords],
                 "hits": hits,
             }
+            if explicit_bounds:
+                report["total"] = total
+                report["limit"] = limit
             if args.as_json:
                 print(json.dumps(report, ensure_ascii=False, indent=2))
             elif not hits:
